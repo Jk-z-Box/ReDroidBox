@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-version=v1.0.0
+version=v1.0.1
 [[ $EUID == 0 ]] || { echo '请在 Debian 13 上以 root 运行'; exit 1; }
 . /etc/os-release
 [[ $ID == debian && $VERSION_ID == 13 && $(uname -m) == x86_64 && -d /run/systemd/system ]] || { echo '需要 Debian 13 amd64 和 systemd'; exit 1; }
@@ -10,8 +10,17 @@ src=$(dirname "$(readlink -f "${BASH_SOURCE[0]}" || echo /dev/null)")
 if [[ ! -f "$src/lib/main.py" || ! -f "$src/VERSION" || ! -f "${BASH_SOURCE[0]}" ]]; then
     tmp=$(mktemp -d)
     trap 'rm -r -- "$tmp"' EXIT
-    curl -fLsS --retry 3 --proto '=https' --proto-redir '=https' "https://codeload.github.com/Jk-z-Box/ReDroidBox/tar.gz/refs/tags/$version" -o "$tmp/release.tgz"
+    repo=Jk-z-Box/ReDroidBox
+    expected=6517285adad8c222c64b4d17619aa4e0f5d1ef52e2d7399fec118530c0bb0fc8
+    fetch() {
+        curl -fLsS --retry 2 --retry-all-errors --connect-timeout 15 --max-time 120 --proto '=https' --proto-redir '=https' "$1" -o "$tmp/release.tgz"
+    }
+    fetch "https://codeload.github.com/$repo/tar.gz/refs/tags/$version" ||
+        fetch "https://api.github.com/repos/$repo/tarball/$version"
     tar -xzf "$tmp/release.tgz" --strip-components=1 -C "$tmp"
+    # Exclude only this bootstrap file to avoid a circular checksum.
+    actual=$(grep -v '  install[.]sh$' "$tmp/SHA256SUMS" | sha256sum | cut -d ' ' -f1)
+    [[ $actual == "$expected" ]] || { echo '发布清单与安装器不匹配'; exit 1; }
     src=$tmp
 fi
 cd "$src"

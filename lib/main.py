@@ -858,17 +858,32 @@ def update(c, tag=None):
     with tempfile.TemporaryDirectory() as t:
         pkg = Path(t) / "src"
         pkg.mkdir()
-        run(
-            "curl",
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
+        for url in (
             f"https://codeload.github.com/{REPO}/tar.gz/refs/tags/{tag}",
-            "-o",
-            Path(t) / "src.tgz",
-        )
+            f"https://api.github.com/repos/{REPO}/tarball/{tag}",
+        ):
+            if not run(
+                "curl",
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--retry",
+                "2",
+                "--retry-all-errors",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "120",
+                url,
+                "-o",
+                Path(t) / "src.tgz",
+                check=False,
+            ).returncode:
+                break
+        else:
+            raise RuntimeError("下载发布包失败")
         run("tar", "-xzf", Path(t) / "src.tgz", "--strip-components=1", "-C", pkg)
         need("v" + (pkg / "VERSION").read_text().strip() == tag, "版本不符")
         run("sha256sum", "-c", "--quiet", "SHA256SUMS", cwd=pkg)

@@ -13,7 +13,7 @@
 使用 root 在交互式 Bash 终端执行。精简系统缺少 curl 时，先运行 `apt-get update && apt-get install -y curl ca-certificates`。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.0/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.1/install.sh)
 ```
 
 1. 选择 **1 完整安装** 或 **2 自定义安装**。核对识别出的主机 IP 和网段。
@@ -21,7 +21,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.0/i
 3. 确认安装。脚本按需安装依赖，下载并校验第三方组件，构建本地镜像，配置系统服务并执行健康检查。
 4. 运行 `rbox info` 查看本机地址。首次使用浏览器时先核对证书。打开微力同步后，自行添加同步任务并指定本机目录。
 
-重复运行安装命令会识别已有 ReDroidBox。程序不会自动接管旧部署或迁移个人文件。需要先审查源码时可从 [v1.0.0](https://github.com/Jk-z-Box/ReDroidBox/releases/tag/v1.0.0) 下载源码包，在解压目录下执行 `sha256sum -c SHA256SUMS` 和 `bash install.sh`。
+重复运行安装命令会识别已有 ReDroidBox。程序不会自动接管旧部署或迁移个人文件。需要先审查源码时可从 [v1.0.1](https://github.com/Jk-z-Box/ReDroidBox/releases/tag/v1.0.1) 下载源码包，在解压目录下执行 `sha256sum -c SHA256SUMS` 和 `bash install.sh`。
 
 ## 连接方式
 
