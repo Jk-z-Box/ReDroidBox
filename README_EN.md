@@ -1,0 +1,26 @@
+# ReDroidBox
+
+Run Android 13 x86_64 on a dedicated, headless Debian 13 amd64 host. Includes a Chinese terminal menu, browser control via Farm and Caddy, direct scrcpy access over ADB, VerySync, shared folders and a recursive photo/video indexer for `Shared`.
+
+[中文说明](README.md) · [Command guide in Chinese](docs/guide.md) · [Component sources](docs/components.md)
+
+## Installation
+
+Use a dedicated machine or VM with systemd, the `binder_linux` kernel module, POSIX ACLs, a stable IPv4 address and a working default route. Allow at least 4 GB RAM and 20 GB free space, plus storage for your files. Install `curl` and `ca-certificates` first. Review the [security notes](SECURITY.md) and the installer before running as root in Bash.
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.0/install.sh)
+```
+
+Choose 1 for full installation or 2 for custom settings. Enter the Web and VerySync usernames and passwords, verify the detected address, then confirm. Full installation enables a privileged Android container, Google apps, Magisk, Pixel properties and a host-wide `kernel.pid_max=65536` setting. Custom mode lets you disable these optional components and the PID adjustment. Third-party components are downloaded from upstream and subject to their respective terms.
+
+## Access
+
+Run `rbox` for the menu, `rbox info` for addresses, `rbox doctor` for health checks and `rbox help` for shortcuts. Use `rbox web user`, `rbox web password` and `rbox sync password` to rotate credentials.
+
+- Browser control on HTTPS port 8443. Check the local CA fingerprint via `rbox web cert`.
+- VerySync on HTTPS port 8886. Configure sync jobs in the UI.
+- ADB on port 5555 with LAN filtering and RSA authentication. Use `rbox adb off` to close external access without interrupting the web client. Keep ADB off the public internet.
+- `/mnt/data/Shared` maps to `/sdcard/Shared`. Only this tree is watched. `VerySync` and `Download` are writable, `Debian` is read-only on Android. Host shares require a separate backup.
+
+Use `bash ci/check.sh` on Linux to validate the source release. Original code is distributed under the [MIT License](LICENSE).

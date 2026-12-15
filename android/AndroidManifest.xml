@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.redroid.overlay.sharedstorage" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33" />
+    <overlay android:targetPackage="com.android.providers.media.module" android:targetName="MediaProviderConfig" android:isStatic="true" android:priority="10" />
+    <application android:hasCode="false" />
+</manifest>

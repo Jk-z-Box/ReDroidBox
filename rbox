@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+[[ $EUID == 0 ]] || { echo "请使用 sudo rbox"; exit 1; }
+exec python3 -I /usr/local/lib/redroidbox/lib/main.py "$@"

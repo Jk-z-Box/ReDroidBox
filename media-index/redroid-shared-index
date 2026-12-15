@@ -1,0 +1,550 @@
+#!/usr/bin/python3
+"""Track only the Shared bind mount. All changes to MediaStore go through Android."""
+
+import ctypes as C
+import logging
+import os
+from pathlib import Path
+import select
+import stat
+import struct
+import subprocess
+from time import monotonic
+
+ROOT = Path(os.environ["RBOX_SHARED"])
+PHONE = "/storage/emulated/0/Shared"
+TYPES = {
+    "jpg",
+    "jpeg",
+    "jpe",
+    "png",
+    "gif",
+    "bmp",
+    "webp",
+    "heic",
+    "heif",
+    "avif",
+    "dng",
+    "tif",
+    "tiff",
+    "mp4",
+    "m4v",
+    "mov",
+    "avi",
+    "3gp",
+    "3gpp",
+    "3g2",
+    "mkv",
+    "webm",
+    "mpeg",
+    "mpg",
+    "ts",
+    "m2ts",
+    "flv",
+    "wmv",
+}
+INTERVAL = int(os.environ.get("RBOX_INTERVAL", "900"))
+QUIET = float(os.environ.get("RBOX_QUIET", "2"))
+CLOSE, FROM, TO, CREATE, DELETE = 8, 64, 128, 256, 512
+ISDIR, OVERFLOW = 0x40000000, 0x4000
+WATCH = CLOSE | FROM | TO | CREATE | DELETE | 0x1000000 | 0x2000000
+lib = C.CDLL(None, use_errno=True)
+header = struct.Struct("iIII")
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+log = logging.info
+
+# docker exec does not inherit Android's Java runtime variables. Never evaluate
+# environment strings or interpolate user-controlled paths into a shell script.
+SHELL = r"""
+set -e
+ulimit -n 65536
+[ "$(/system/bin/getprop sys.boot_completed)" = 1 ]
+[ "$(/system/bin/getprop sys.debian.shares)" = ready ]
+for p in /data/media/0/Shared /mnt/pass_through/0/emulated/0/Shared; do
+    [ "$(/system/bin/stat -c '%d:%i' "$p")" = "$1" ]
+done
+shift
+[ -d /storage/emulated/0/Shared ]
+[ "$1" != ready ] || exit 0
+while IFS= read -r -d "" v; do
+    case "$v" in
+        ANDROID_ROOT=*|ANDROID_DATA=*|ANDROID_ART_ROOT=*|ANDROID_I18N_ROOT=*|ANDROID_TZDATA_ROOT=*|ANDROID_STORAGE=*|BOOTCLASSPATH=*|PATH=*) export "$v";;
+    esac
+done < /proc/$(/system/bin/pidof zygote64)/environ
+[ -n "$BOOTCLASSPATH" ]
+exec /system/bin/content "$@"
+"""
+
+
+def identity():
+    s = ROOT.lstat()
+    if not stat.S_ISDIR(s.st_mode):
+        raise RuntimeError("Shared mount unavailable")
+    return f"{s.st_dev}:{s.st_ino}"
+
+
+def android(*args):
+    if identity() != mounted:
+        raise RuntimeError("Shared mount changed")
+    r = subprocess.run(
+        [
+            "/usr/bin/docker",
+            "exec",
+            "rbox-android",
+            "/system/bin/sh",
+            "-c",
+            SHELL,
+            "media-index",
+            mounted,
+            *args,
+        ],
+        capture_output=True,
+        timeout=15,
+    )
+    if r.returncode:
+        raise RuntimeError("Android or Shared unavailable")
+    return r.stdout.decode("utf-8", "replace")
+
+
+import base64
+import hashlib
+import secrets
+import signal
+import sys
+from itertools import islice
+
+BATCH = int(os.environ.get("RBOX_BATCH", "100"))
+RETRIES = (3, 10, 30)
+# Android calls and queries use one private pipe. No service TCP port or exported component.
+START = (
+    SHELL.split("exec /system/bin/content")[0]
+    + """
+export CLASSPATH=/data/local/rbox-index/shared-index.dex
+exec /system/bin/app_process64 /system/bin --nice-name="$1" local.redroid.SharedIndexer
+"""
+)
+
+
+def encode(rel):
+    return base64.b64encode(str(rel).encode("utf-8"))
+
+
+class Agent:
+    def __init__(self):
+        self.proc = None
+        self.buf = b""
+        self.pid = 0
+        self.name = ""
+
+    def connect(self):
+        if self.proc is None:
+            self.name = "shared.idx." + secrets.token_hex(5)
+            self.buf = b""
+            self.proc = subprocess.Popen(
+                [
+                    "/usr/bin/docker",
+                    "exec",
+                    "-i",
+                    "rbox-android",
+                    "/system/bin/sh",
+                    "-c",
+                    START,
+                    "index-agent",
+                    mounted,
+                    self.name,
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+            line = self.read(25)
+            if not line.startswith(b"READY "):
+                raise RuntimeError("agent startup failed")
+            self.pid = int(line.split()[1])
+            log("MediaScannerConnection ready pid=%d", self.pid)
+
+    def close(self):
+        proc, self.proc = self.proc, None
+        if not proc:
+            return
+        try:
+            proc.stdin.close()
+            proc.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            # A stopped or wedged client cannot run its watchdog. Check the unique
+            # process name before terminating this instance, even if its PID was reused.
+            if self.pid:
+                try:
+                    subprocess.run(
+                        [
+                            "/usr/bin/docker",
+                            "exec",
+                            "rbox-android",
+                            "/system/bin/sh",
+                            "-c",
+                            'IFS= read -r -d "" cmd < /proc/"$1"/cmdline && [ "$cmd" = "$2" ] && kill -9 "$1"',
+                            "stop-agent",
+                            str(self.pid),
+                            self.name,
+                        ],
+                        timeout=5,
+                        capture_output=True,
+                    )
+                except subprocess.TimeoutExpired:
+                    pass
+            proc.kill()
+            proc.wait()
+        finally:
+            proc.stdout.close()
+            self.pid = 0
+
+    def read(self, timeout=31):
+        end = monotonic() + timeout
+        while b"\n" not in self.buf:
+            if not select.select([self.proc.stdout], [], [], max(0, end - monotonic()))[0]:
+                raise TimeoutError("worker deadline")
+            b = os.read(self.proc.stdout.fileno(), 65536)
+            if not b:
+                raise ConnectionError("worker closed")
+            self.buf += b
+            if len(self.buf) > 131072:
+                raise RuntimeError("worker protocol")
+        line, self.buf = self.buf.split(b"\n", 1)
+        if line == b"TIMEOUT":
+            raise TimeoutError("scanner timeout")
+        return line
+
+    def send(self, cmd, paths=()):
+        if identity() != mounted:
+            raise RuntimeError("Shared mount changed")
+        self.connect()
+        line = b" ".join([cmd, *(encode(p) for p in paths)]) + b"\n"
+        while line:
+            if not select.select([], [self.proc.stdin], [], 5)[1]:
+                raise TimeoutError("worker blocked")
+            n = os.write(self.proc.stdin.fileno(), line[:4096])
+            line = line[n:]
+
+    def ping(self):
+        self.send(b"PING")
+        if self.read(8) != b"PONG":
+            raise RuntimeError("worker ping")
+
+
+agent = Agent()
+
+
+def database(paths=()):
+    agent.send(b"LIST", paths)
+    rows = {}
+    while True:
+        line = agent.read()
+        if line == b"END":
+            return rows
+        if not line.startswith(b"R "):
+            raise RuntimeError("invalid media query")
+        _, size, modified, encoded = line.split(b" ", 3)
+        rel = Path(base64.b64decode(encoded, validate=True).decode("utf-8"))
+        if valid(rel):
+            rows[rel] = int(size), int(modified)
+
+
+def valid(rel):
+    return (
+        bool(rel.parts)
+        and not rel.is_absolute()
+        and not any(0xD800 <= ord(c) <= 0xDFFF for c in str(rel))
+        and not any(
+            p.startswith(".")
+            or "\n" in p
+            or "\r" in p
+            or p.endswith("~")
+            or p.lower().startswith("~syncthing~")
+            for p in rel.parts
+        )
+        and rel.suffix.lower()[1:] in TYPES
+    )
+
+
+def eligible(rel):
+    if not valid(rel) or os.path.lexists(ROOT / ".nomedia"):
+        return False
+    p = ROOT
+    for part in rel.parts:
+        p = p / part
+        if p.is_symlink() or (p != ROOT / rel and os.path.lexists(p / ".nomedia")):
+            return False
+    return True
+
+
+def signature(p):
+    try:
+        s = p.lstat()
+        if stat.S_ISREG(s.st_mode) and s.st_size:
+            return s.st_size, int(s.st_mtime)
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    return None
+
+
+def check(n):
+    if n < 0:
+        raise OSError(C.get_errno(), "inotify failure")
+    return n
+
+
+def tree(rewatch=False):
+    global fd, dirs
+    if rewatch:
+        old = fd
+        fd = check(lib.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC))
+        dirs = {}
+    files = {}
+    todo = [ROOT]
+    while todo:
+        p = todo.pop()
+        try:
+            if rewatch:
+                wd = check(lib.inotify_add_watch(fd, os.fsencode(p), WATCH))
+                dirs[wd] = p.relative_to(ROOT)
+            if os.path.lexists(p / ".nomedia"):
+                continue
+            with os.scandir(p) as entries:
+                for e in entries:
+                    if e.name.startswith(".") or e.is_symlink():
+                        continue
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(Path(e.path))
+                    elif e.is_file(follow_symlinks=False):
+                        rel = Path(e.path).relative_to(ROOT)
+                        if valid(rel) and (sig := signature(Path(e.path))):
+                            files[rel] = sig
+        except (FileNotFoundError, NotADirectoryError):
+            if p == ROOT:
+                raise
+    if rewatch and old >= 0:
+        os.close(old)
+    return files
+
+
+attempts = {}
+blocked = {}
+
+
+def fingerprint(p):
+    return hashlib.sha256(os.fsencode(p)).hexdigest()[:12]
+
+
+def enqueue(rel, delay=QUIET, changed=True):
+    if not eligible(rel):
+        return
+    sig = signature(ROOT / rel)
+    if changed:
+        attempts.pop(rel, None)
+        blocked.pop(rel, None)
+    elif rel in blocked:
+        if blocked[rel] == sig:
+            return
+        blocked.pop(rel, None)
+        attempts.pop(rel, None)
+    pending[rel] = monotonic() + delay, sig
+
+
+def retry(p, sig, reason):
+    pending.pop(p, None)
+    count = attempts.get(p, 0)
+    if count < len(RETRIES):
+        attempts[p] = count + 1
+        pending[p] = monotonic() + RETRIES[count], sig
+        logging.warning("scan retry=%d path_hash=%s reason=%s", count + 1, fingerprint(p), reason)
+    else:
+        attempts.pop(p, None)
+        blocked[p] = sig
+        logging.error(
+            "skipped until file changes or service restarts path_hash=%s reason=%s",
+            fingerprint(p),
+            reason,
+        )
+
+
+def audit():
+    rows = database()
+    files = tree()
+    diff = {p for p, v in files.items() if rows.get(p) != v}
+    stale = {p for p in rows.keys() - files.keys() if eligible(p) and not os.path.lexists(ROOT / p)}
+    request = Path("/etc/redroidbox/fullscan")
+    if request.exists():
+        diff = set(files)
+        request.unlink()
+    work = diff | stale
+    for p in list(blocked):
+        if p not in work:
+            blocked.pop(p, None)
+    for p in sorted(work):
+        if p not in pending:
+            enqueue(p, changed=False)
+    log(
+        "audit files=%d indexed=%d missing_or_changed=%d stale=%d watches=%d skipped=%d",
+        len(files),
+        len(rows),
+        len(diff),
+        len(stale),
+        len(dirs),
+        len(blocked),
+    )
+
+
+def writers(candidates):
+    # Do not scan an unfinished direct write discovered by a directory move or audit.
+    paths = {str(ROOT / p): p for p in candidates}
+    busy = set()
+    for proc in os.scandir("/proc"):
+        if not proc.name.isdecimal():
+            continue
+        try:
+            with os.scandir(proc.path + "/fd") as fds:
+                for f in fds:
+                    try:
+                        path = os.readlink(f.path)
+                        if path in paths:
+                            with open(proc.path + "/fdinfo/" + f.name) as info:
+                                for line in info:
+                                    if line.startswith("flags:") and int(line.split()[1], 8) & 3:
+                                        busy.add(paths[path])
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return busy
+
+
+def events():
+    rebuild = False
+    for _ in range(32):
+        try:
+            data = os.read(fd, 262144)
+        except BlockingIOError:
+            break
+        i = 0
+        while i < len(data):
+            wd, mask, cookie, n = header.unpack_from(data, i)
+            i += header.size
+            name = os.fsdecode(data[i : i + n].split(b"\0", 1)[0])
+            i += n
+            if mask & OVERFLOW:
+                logging.warning("inotify overflow, reconciling")
+                rebuild = True
+            elif wd in dirs and name:
+                if name == ".nomedia" or (mask & ISDIR and not name.startswith(".")):
+                    rebuild = True
+                elif mask & (CLOSE | FROM | TO | DELETE):
+                    enqueue(dirs[wd] / name)
+    return rebuild
+
+
+def flush():
+    now = monotonic()
+    due = list(islice((p for p, (t, _) in pending.items() if t <= now), BATCH))
+    busy = writers(due)
+    group = {}
+    for p in due:
+        _, sig = pending[p]
+        if not eligible(p):
+            pending.pop(p, None)
+            continue
+        current = signature(ROOT / p)
+        if p in busy or current != sig:
+            enqueue(p)
+        elif current is None and os.path.lexists(ROOT / p):
+            del pending[p]
+        else:
+            group[p] = sig
+    if not group:
+        return
+    start = monotonic()
+    agent.send(b"SCAN", group)
+    done = {}
+    for p, sig in group.items():
+        try:
+            res = agent.read()
+            if res not in (b"OK", b"EMPTY", b"SKIP"):
+                raise RuntimeError("scanner protocol")
+        except (ConnectionError, TimeoutError, RuntimeError) as ex:
+            retry(p, sig, type(ex).__name__)
+            agent.close()
+            break
+        done[p] = sig
+    if not done:
+        return
+    rows = database(done)
+    mismatch = 0
+    verified = 0
+    for p, sig in done.items():
+        pending.pop(p, None)
+        if signature(ROOT / p) != sig:
+            enqueue(p)
+        elif rows.get(p) != sig:
+            mismatch += 1
+            retry(p, sig, "verification")
+        else:
+            verified += 1
+            attempts.pop(p, None)
+            blocked.pop(p, None)
+    log(
+        "batch submitted=%d verified=%d mismatches=%d pending=%d elapsed=%.2fs",
+        len(done),
+        verified,
+        mismatch,
+        len(pending),
+        monotonic() - start,
+    )
+
+
+def run():
+    global mounted, pending, fd
+    mounted, pending, fd = identity(), {}, -1
+    from time import sleep
+
+    for delay in (2, 3, 5, 10, 15, 20, 30):
+        try:
+            android("ready")
+            break
+        except (RuntimeError, subprocess.TimeoutExpired):
+            log("waiting for Android and Shared, retry in %ds", delay)
+            sleep(delay)
+    tree(True)
+    next_audit = next_check = 0
+    while True:
+        deadline = min(
+            next_audit, next_check, min((v[0] for v in pending.values()), default=float("inf"))
+        )
+        if select.select([fd], [], [], max(0, deadline - monotonic()))[0]:
+            if events():
+                tree(True)
+                next_audit = min(next_audit, monotonic() + 0.35)
+        now = monotonic()
+        if now >= next_check:
+            agent.ping()
+            next_check = monotonic() + 30
+        if now >= next_audit:
+            audit()
+            next_audit = monotonic() + INTERVAL
+        if any(t <= monotonic() for t, _ in pending.values()):
+            # Give files closed in one burst a short window to become due.
+            if len(pending) > 1 and sum(1 for t, _ in pending.values() if t <= monotonic()) < BATCH:
+                sleep(0.15)
+            flush()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        run()
+    except Exception as error:
+        logging.error(
+            "reconnect required (%s, errno=%s)", type(error).__name__, getattr(error, "errno", None)
+        )
+        raise SystemExit(1)
+    finally:
+        agent.close()

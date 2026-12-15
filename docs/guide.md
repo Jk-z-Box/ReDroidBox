@@ -1,0 +1,92 @@
+# ReDroidBox 管理手册
+
+## 首次安装
+
+在专用 Debian 13 amd64 系统上以 root 运行 [README](../README.md) 中的安装命令。完整安装默认使用 `/opt/redroidbox` 和 `/mnt/data`，启用所有主要服务。安装目录须为空，四个待共享的子目录也须为空。已有 Docker 的主机需要 Compose V2。内核须提供 `binder_linux` 模块，优先使用 Debian 通用内核。请确保共享盘已挂载且写入 `/etc/fstab`。
+
+解压源码后也可直接使用以下可选参数。请使用 Debian 上的绝对路径。安装器会将 XML 校验并写入新镜像中的 `/system/etc/sysconfig/nexus.xml`，按文件名顺序安装指定目录第一层的 `.apk` 文件。
+
+```bash
+bash install.sh --localsend --nexus /root/import/nexus.xml --apk-dir /root/import/apks
+```
+
+无人值守安装可用 `bash install.sh --config /root/rbox-install.json`。文件应由 root 拥有，权限 600。必填字段是 `web_password` 和启用微力同步时的 `sync_password`。可选字段包括 `web_user`、`sync_user`、`ip`、`lan`、`dns`、`home`、`storage`、`adb_mode`、`rsa`、`web_port`、`adb_port`、`sync_port`。完整默认值见 [defaults](../lib/core.py)。安装文件包含明文密码，请在受限目录生成并于使用后妥善清理。不要将文件加入版本库。
+
+`--cache /绝对路径` 可预置 [下载清单](../lib/build.py) 中同名文件。文件仍要通过 SHA-256 检查。Docker 基础镜像单独按摘要拉取或复用相同镜像 ID。缓存不包含系统软件源。
+
+## 常用操作
+
+使用 `rbox` 进入菜单，输入编号选择，输入 `0` 返回。支持以下快捷命令。
+
+| 命令 | 功能 |
+|---|---|
+| `rbox status`、`rbox info`、`rbox doctor`、`rbox logs` | 运行状态、连接指引、健康检查、近期日志 |
+| `rbox start`、`rbox stop`、`rbox restart` | 整套服务的启停。停止时移除容器，保留宿主数据 |
+| `rbox autostart on`、`rbox autostart off` | 开关开机启动，当前运行状态不变 |
+| `rbox config` | 调整主机 IP、局域网、Android DNS、分辨率、密度、帧率 |
+| `rbox android` | 开关 Android、安装 APK、进入 Shell、查看或重启 OMX |
+| `rbox web`、`rbox sync` | 各自服务的开关、端口、账户、日志 |
+| `rbox storage`、`rbox media` | 目录映射与权限、媒体索引和补扫 |
+| `rbox repair` | 重建镜像和服务，保留数据。会暂停服务 |
+| `rbox update` | 检查 GitHub 最新正式版，确认后备份配置并升级 |
+| `rbox uninstall` | 分级移除。删除数据需额外确认，宿主共享文件始终保留 |
+
+调整分辨率或共享映射会重启容器。安装后可运行 `rbox android apk localsend` 或 `rbox android apk /root/import/app.apk`。请选用 x86_64 或通用 APK。
+
+### 网页控制与微力同步
+
+`rbox web user` 和 `rbox web password` 可分别修改网页账号和密码，现有网页连接会短暂中断。`rbox sync user` 会同时询问新用户名和密码，`rbox sync password` 只改密码。两者分别保存，即使安装时选择相同密码，后续改密也相互独立。
+
+`rbox web cert` 显示本机 Caddy 根证书路径、指纹和有效期。在可信通道核对后，按需仅导入公开的 `root.crt`。微力同步使用单独生成的 `https-cert.pem`，可在主机上核对 `openssl x509 -in /var/lib/rbox-sync/state/https-cert.pem -noout -fingerprint -sha256 -dates`。日期异常先检查 `timedatectl`。切勿分发证书私钥。
+
+打开微力同步管理页，自行配置同步设备、分享密钥和目录。若希望新照片进入媒体库，选择 `/mnt/data/Shared` 或其子目录。`rbox sync update` 会重新安装当前发布版锁定的微力同步版本。
+
+### 远程 ADB 与 scrcpy
+
+在客户端安装 adb 和 scrcpy，用 `rbox info` 输出的实际地址连接。首次连接请通过可信的网页投屏核对并批准客户端，或者将客户端的 `adbkey.pub` 公钥复制到 Debian，运行 `rbox adb auth add /root/adbkey.pub`。导入和撤销密钥会重启 Android。请勿传输客户端私钥。
+
+| 命令 | 作用 |
+|---|---|
+| `rbox adb info`、`rbox adb clients` | 查看连接命令、来源及内部 Farm 连接 |
+| `rbox adb on`、`rbox adb off` | 恢复局域网转发、关闭外部转发 |
+| `rbox adb port 5555` | 修改主机端口，现有外部连接会断开 |
+| `rbox adb access local` | 仅本机回环地址，可配合 SSH 隧道 |
+| `rbox adb access lan` | 仅设置中的 IPv4 局域网 |
+| `rbox adb whitelist 192.0.2.7 198.51.100.0/28` | 用传入的 IP 和 CIDR 替换白名单并立即启用。示例地址需替换 |
+| `rbox adb access all` | 确认后允许所有 IPv4 来源，仍只绑定指定主机地址 |
+| `rbox adb auth` | 列出、添加、撤销、清除外部公钥，修复内部授权或开关 RSA |
+| `rbox adb disconnect all` | 断开外部连接，也可把 all 换成单个来源 IP |
+| `rbox adb reset` | 恢复局域网、5555、RSA，清空网络白名单，保留已授权公钥 |
+| `rbox adb doctor`、`rbox adb logs` | 检查服务和查看转发日志 |
+
+外部 ADB 经 Debian 上的 TCP 转发服务接入。内部 Farm 使用独立密钥从 Docker 网络访问。网络白名单仅控制转发入口，Docker 网络和主机上的直接连接需另行隔离。访问范围与 RSA 认证是两个设置。关闭 RSA 后可直接控制 Android，务必保持启用。
+
+### 存储和媒体
+
+`rbox storage add` 将新目录以同名路径映射到 Android。`rbox storage mode` 切换 Android 读写或只读。`rbox storage remove` 解除映射并保留宿主文件和已有 ACL。`Shared` 是必需目录。`rbox storage repair` 重设顶层和默认 ACL，已有文件的独立权限可能仍需检查。`rbox storage test` 会创建并清理随机测试文件。
+
+扫描器使用 inotify 和 Android MediaScannerConnection。它监听新增子目录、写入关闭、重命名和删除，定期与 MediaStore 核对。跳过符号链接、隐藏路径、临时文件和 `.nomedia` 目录。`rbox media config` 的三项参数依次为单批上限、静默秒数和定期核对秒数。重复失败的文件会延迟重试。
+
+- `rbox media check` 核对宿主与媒体库记录，`rbox media logs` 查看提交和验证数量。
+- `rbox media scan` 和 `rbox media retry` 重启扫描进程并核对差异。`rbox media fullscan` 需确认后重新提交全部符合条件的文件。
+- `rbox media off` 或 `rbox media on` 开关自动扫描。大量文件初次导入会增加 I/O 和 CPU 用量。
+- 网页视频与扫描同时卡顿时先检查 `rbox android omx`。如有需要，`rbox android omx restart` 单独重启编解码服务，可能中断投屏。
+
+## 备份与恢复
+
+备份保存在安装目录的 `backups/`，同时生成 SHA-256 文件。请将两者加密另存。Android 和完整备份会暂停服务。
+
+| 命令 | 包含范围 |
+|---|---|
+| `rbox backup config` | 项目配置、密钥、网页配置、可选 XML。微力同步账户和 Android 端密钥授权不在此范围 |
+| `rbox backup android` | Android 数据目录 |
+| `rbox backup full` | 上述内容及 Farm、网页 TLS、微力同步的状态目录 |
+
+**所有类型均不包含共享盘、容器镜像和软件缓存。** 另行备份共享文件。用 `rbox restore` 选择本机可信备份，校验通过后输入 `RESTORE`。安装与共享路径、地址、映射、镜像选项等需要匹配。恢复前务必保证空间足够，恢复后原目录以 `.prev-*` 留存。该功能用于同一套部署。
+
+## 故障处理
+
+- 先检查 `rbox status`、`rbox doctor`、`rbox logs`。启动中请等待主服务变为 active 再检查。
+- 下载失败时检查 DNS、时间和 GitHub、Docker Hub、微力同步下载站的连通性。已生成配置时使用 `rbox repair` 重试。不要跳过校验。
+- IP 变动时先确认新地址已经分配给主机，再用 `rbox config` 同时修改 IP 和网段，随后运行 `rbox start`。
+- 独立部署、重名用户或非空数据目录会阻止新装。卸载模式 1 保留程序，可用 `rbox repair` 恢复。彻底清理模式仍保留备份、共享文件、已有 ACL、系统用户、Debian 软件包和 Docker 镜像。
