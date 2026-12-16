@@ -13,7 +13,7 @@
 使用 root 在交互式 Bash 终端执行。精简系统缺少 curl 时，先运行 `apt-get update && apt-get install -y curl ca-certificates`。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.1/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.2/install.sh)
 ```
 
 1. 选择 **1 完整安装** 或 **2 自定义安装**。核对识别出的主机 IP 和网段。
@@ -21,7 +21,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.1/i
 3. 确认安装。脚本按需安装依赖，下载并校验第三方组件，构建本地镜像，配置系统服务并执行健康检查。
 4. 运行 `rbox info` 查看本机地址。首次使用浏览器时先核对证书。打开微力同步后，自行添加同步任务并指定本机目录。
 
-重复运行安装命令会识别已有 ReDroidBox。程序不会自动接管旧部署或迁移个人文件。需要先审查源码时可从 [v1.0.1](https://github.com/Jk-z-Box/ReDroidBox/releases/tag/v1.0.1) 下载源码包，在解压目录下执行 `sha256sum -c SHA256SUMS` 和 `bash install.sh`。
+重复运行安装命令会识别已有 ReDroidBox。程序不会自动接管旧部署或迁移个人文件。需要先审查源码时可从 [v1.0.2](https://github.com/Jk-z-Box/ReDroidBox/releases/tag/v1.0.2) 下载源码包，在解压目录下执行 `sha256sum -c SHA256SUMS` 和 `bash install.sh`。
 
 ## 连接方式
 
@@ -64,7 +64,9 @@ rbox help                   # 快捷指令列表
 
 此版本仅提供 **Android 13 x86_64**。完整安装启用 Google 套件、Magisk、Google Pixel 属性、1080 × 1920、420 dpi、30 fps 和开机启动。自定义安装可分别关闭相关组件、修改分辨率和网络参数。指定机型属性不会赋予设备认证或云存储权益。
 
-LocalSend 可选下载。也可在自定义菜单中传入您有权使用的本地 `nexus.xml` 和 APK 目录，例如 MiXplorer。仓库不含个人 APK、账户、设备数据、证书私钥或第三方系统镜像。详见[组件来源和许可](docs/components.md)。
+**MiXplorer 6.68.4 和 `nexus.xml` 默认启用**。安装器会下载并校验 MiXplorer，自动安装到 Android 主用户，并将内置配置写入 `/system/etc/sysconfig/nexus.xml`。自定义安装可关闭任一项或指定自己的 XML。LocalSend 仍可选。
+
+旧版 ReDroidBox 使用 `rbox update` 升级后会补齐缺失项，保留已有的 MiXplorer 和自定义 XML。详见[组件来源和许可](docs/components.md)。
 
 ## 开发与验证
 

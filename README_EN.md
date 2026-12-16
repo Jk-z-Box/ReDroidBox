@@ -9,10 +9,10 @@ Run Android 13 x86_64 on a dedicated, headless Debian 13 amd64 host. Includes a 
 Use a dedicated machine or VM with systemd, the `binder_linux` kernel module, POSIX ACLs, a stable IPv4 address and a working default route. Allow at least 4 GB RAM and 20 GB free space, plus storage for your files. Install `curl` and `ca-certificates` first. Review the [security notes](SECURITY.md) and the installer before running as root in Bash.
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.1/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.2/install.sh)
 ```
 
-Choose 1 for full installation or 2 for custom settings. Enter the Web and VerySync usernames and passwords, verify the detected address, then confirm. Full installation enables a privileged Android container, Google apps, Magisk, Pixel properties and a host-wide `kernel.pid_max=65536` setting. Custom mode lets you disable these optional components and the PID adjustment. Third-party components are downloaded from upstream and subject to their respective terms.
+Choose 1 for full installation or 2 for custom settings. Enter the Web and VerySync usernames and passwords, verify the detected address, then confirm. Full installation enables a privileged Android container, Google apps, Magisk, Pixel properties and a host-wide `kernel.pid_max=65536` setting. Custom mode lets you disable these optional components and the PID adjustment. By default the installer adds MiXplorer 6.68.4 from the release assets and includes the bundled `nexus.xml` under `/system/etc/sysconfig/`. Use `--no-mixplorer` or `--no-nexus` to opt out. Existing installations of MiXplorer and custom XML files are preserved during upgrades. Third-party components remain subject to their own terms.
 
 ## Access
 

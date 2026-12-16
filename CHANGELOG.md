@@ -1,5 +1,11 @@
 # 发布记录
 
+## v1.0.2 · 2026-12-16
+
+- 默认安装 MiXplorer 6.68.4，内置 `nexus.xml`，自定义安装可分别关闭。
+- 旧版升级保留已装的 MiXplorer 和已有 XML，补齐缺失项。
+- 新增 `rbox android apk mixplorer`，健康检查核对包名和系统 XML 的 SHA-256。
+
 ## v1.0.1 · 2026-12-15
 
 - 安装和升级在下载错误时自动重试，并使用 GitHub API 作为备用入口。

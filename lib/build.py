@@ -18,6 +18,10 @@ SOURCES = {
         "https://dl-cn.verysync.com/releases/v2.33.2/verysync-linux-amd64-v2.33.2.tar.gz",
         "8a4b347669cd33def98b3bf1888576c8dc786ed77485080901bba0101c4413bd",
     ),
+    "MiXplorer.apk": (
+        f"https://github.com/{REPO}/releases/download/v1.0.2/MiXplorer-6.68.4.apk",
+        "bc6c0ae33e9fb5baa259e32069113708a8ba9b94a04e7130288e4835e2eb06ad",
+    ),
     "LocalSend.apk": (
         "https://github.com/localsend/localsend/releases/download/v1.19.0/LocalSend-1.19.0-android-x64.apk",
         "6eabd6a6074b2f03632cf521244d4d972bfdd4b9e9dfd201002cb9240930359b",
@@ -107,7 +111,15 @@ def image(k):
     return tag
 
 
+def prepare_nexus(c):
+    # A local XML imported at installation or restored from a backup wins.
+    dest = Path(c["home"]) / "nexus.xml"
+    if c["nexus"] and not dest.exists():
+        put(dest, (ROOT / "android/nexus.xml").read_bytes())
+
+
 def build_android(c):
+    prepare_nexus(c)
     h = Path(c["home"])
     if c["root"]:
         download(c, "magisk.apk")
@@ -141,6 +153,7 @@ def build_android(c):
         env = dict(
             os.environ,
             PIXEL=str(int(c["pixel"])),
+            NEXUS=str(int(c["nexus"])),
             ROOTED=str(int(c["root"])),
             GAPPS=str(int(c["gapps"])),
         )

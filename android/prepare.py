@@ -33,7 +33,7 @@ if os.getenv("ROOTED") == "1":
                 (d / Path(n).name).write_bytes(z.read(n))
     shutil.copyfile("../cache/magisk.apk", d / "magisk.apk")
     shutil.copyfile(src / "bootanim.rc", d.parent / "bootanim.rc")
-if Path("../nexus.xml").is_file():
+if os.getenv("NEXUS") == "1":
     import xml.etree.ElementTree as ET
 
     ET.parse("../nexus.xml")

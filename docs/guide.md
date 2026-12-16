@@ -4,6 +4,10 @@
 
 在专用 Debian 13 amd64 系统上以 root 运行 [README](../README.md) 中的安装命令。完整安装默认使用 `/opt/redroidbox` 和 `/mnt/data`，启用所有主要服务。安装目录须为空，四个待共享的子目录也须为空。已有 Docker 的主机需要 Compose V2。内核须提供 `binder_linux` 模块，优先使用 Debian 通用内核。请确保共享盘已挂载且写入 `/etc/fstab`。
 
+完整安装和无人值守安装默认安装 MiXplorer 6.68.4，并写入内置 `nexus.xml`。自定义安装可分别关闭。命令行可传 `--no-mixplorer`、`--no-nexus`，JSON 可设置 `"mixplorer": false`、`"nexus": false`。使用 `--cache` 时可提供已校验的 `MiXplorer.apk`。安装器在 Android 启动后检查 `com.mixplorer`，已有版本会保留。
+
+升级或修复时会补齐启用且缺失的组件。已有安装目录下的 `nexus.xml` 优先于内置文件。可用 `rbox doctor` 检查 Android 包和镜像内的 XML 校验值。
+
 解压源码后也可直接使用以下可选参数。请使用 Debian 上的绝对路径。安装器会将 XML 校验并写入新镜像中的 `/system/etc/sysconfig/nexus.xml`，按文件名顺序安装指定目录第一层的 `.apk` 文件。
 
 ```bash
@@ -31,7 +35,7 @@ bash install.sh --localsend --nexus /root/import/nexus.xml --apk-dir /root/impor
 | `rbox update` | 检查 GitHub 最新正式版，确认后备份配置并升级 |
 | `rbox uninstall` | 分级移除。删除数据需额外确认，宿主共享文件始终保留 |
 
-调整分辨率或共享映射会重启容器。安装后可运行 `rbox android apk localsend` 或 `rbox android apk /root/import/app.apk`。请选用 x86_64 或通用 APK。
+调整分辨率或共享映射会重启容器。安装后可运行 `rbox android apk mixplorer`、`rbox android apk localsend` 或 `rbox android apk /root/import/app.apk`。请选用 x86_64 或通用 APK。
 
 ### 网页控制与微力同步
 

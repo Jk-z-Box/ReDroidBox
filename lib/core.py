@@ -48,6 +48,9 @@ def put(p, data, mode=0o600):
 
 def read(cpath=CONF):
     c = json.loads(cpath.read_text())
+    # Settings and backups from v1.0.0 and v1.0.1 predate both switches.
+    c.setdefault("mixplorer", True)
+    c.setdefault("nexus", True)
     validate(c)
     return c
 
@@ -121,6 +124,8 @@ def defaults(ip, lan):
         sync=True,
         media=True,
         pixel=True,
+        mixplorer=True,
+        nexus=True,
         gapps=True,
         root=True,
         limit_pid=True,

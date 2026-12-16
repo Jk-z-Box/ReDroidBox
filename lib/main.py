@@ -50,7 +50,10 @@ def install(args):
     )
     p.add_argument("--cache", type=Path)
     p.add_argument("--repair", action="store_true")
-    p.add_argument("--nexus", type=Path)
+    xml = p.add_mutually_exclusive_group()
+    xml.add_argument("--nexus", type=Path, help="使用本地 XML 替代内置 nexus.xml")
+    xml.add_argument("--no-nexus", action="store_true", help="跳过 nexus.xml")
+    p.add_argument("--no-mixplorer", action="store_true", help="跳过 MiXplorer")
     p.add_argument("--apk-dir", type=Path)
     p.add_argument("--localsend", action="store_true")
     a = p.parse_args(args)
@@ -75,6 +78,8 @@ def install(args):
         sp = params.pop("sync_password", None)
         need(not set(params) - set(c), "配置包含未知字段")
         c.update(params)
+        if nexus:
+            c["nexus"] = True
         need(c["adb_mode"] != "all" or c["rsa"], "非交互模式禁止向所有来源开放免认证 ADB")
     else:
         print("\nReDroidBox " + VERSION + " · Debian 13 amd64 · Android 13")
@@ -115,10 +120,14 @@ def install(args):
                     ask("高风险，能连接端口的人可控制 Android。输入 OPEN-ADB 继续") == "OPEN-ADB",
                     "已取消",
                 )
-            if not nexus:
-                xml = ask("本地 nexus.xml，回车跳过")
-                if xml:
-                    nexus = Path(xml)
+            if not a.no_mixplorer:
+                c["mixplorer"] = confirm("安装 MiXplorer 6.68.4？", True)
+            if not nexus and not a.no_nexus:
+                c["nexus"] = confirm("加入 nexus.xml？", True)
+                if c["nexus"]:
+                    custom_xml = ask("本地 nexus.xml 路径，回车使用内置文件")
+                    if custom_xml:
+                        nexus = Path(custom_xml)
             a.localsend = a.localsend or confirm("安装 LocalSend？")
             if not a.apk_dir:
                 loc = ask("本地 APK 目录，回车跳过")
@@ -143,8 +152,18 @@ def install(args):
             "RSA",
             c["rsa"],
         )
-        print("启用的第三方组件由原站下载，使用前请确认其许可。")
+        print(
+            "MiXplorer 6.68.4",
+            c["mixplorer"] and not a.no_mixplorer,
+            "nexus.xml",
+            c["nexus"] and not a.no_nexus,
+        )
+        print("第三方组件按各自许可提供，请在安装前确认。")
         need(confirm("确认安装？"), "已取消")
+    if a.no_mixplorer:
+        c["mixplorer"] = False
+    if a.no_nexus:
+        c["nexus"] = False
     checkpw(pw)
     validate(c)
     if c["sync"]:
@@ -196,7 +215,7 @@ def install(args):
     h.chmod(0o700)
     (h / "cache").mkdir()
     if a.cache:
-        for n in ("gapps.zip", "magisk.apk", "farm", "vs.tar.gz", "LocalSend.apk"):
+        for n in ("gapps.zip", "magisk.apk", "farm", "vs.tar.gz", "LocalSend.apk", "MiXplorer.apk"):
             if (a.cache / n).is_file():
                 shutil.copyfile(a.cache / n, h / "cache" / n)
     if nexus:
@@ -228,6 +247,8 @@ def provision(c, sp=None):
         vs_set(c, sp)
     enable(c)
     start(c)
+    if c["mixplorer"]:
+        ensure_mixplorer(c)
     issues = doctor(c)
     need(not issues, "存在未通过的检查：" + ", ".join(issues) + "。请运行 rbox doctor 和 rbox logs")
 
@@ -305,6 +326,10 @@ def doctor(c):
     ]:
         verify(prop, lambda: android("getprop", prop) == val)
     verify("SurfaceFlinger", lambda: android("pidof", "surfaceflinger"))
+    if c["mixplorer"]:
+        verify("MiXplorer", mixplorer_installed)
+    if c["nexus"]:
+        verify("nexus.xml", lambda: nexus_matches(c))
     if c["gapps"]:
         verify("Google Play", lambda: android("pm", "path", "com.android.vending"))
     if c["root"]:
@@ -360,6 +385,25 @@ def doctor(c):
     if c["media"]:
         verify("MediaScannerConnection", lambda: "shared.idx." in android("ps", "-A", "-o", "NAME"))
     return bad
+
+
+def nexus_matches(c):
+    expected = digest(Path(c["home"]) / "nexus.xml")
+    return android("sha256sum", "/system/etc/sysconfig/nexus.xml").startswith(expected + " ")
+
+
+def mixplorer_installed():
+    return android("pm", "path", "--user", "0", "com.mixplorer", check=False).startswith("package:")
+
+
+def ensure_mixplorer(c):
+    if mixplorer_installed():
+        print("保留已安装的 MiXplorer")
+        return
+    path = download(c, "MiXplorer.apk")
+    run("apksigner", "verify", path, capture=True)
+    apk(c, path)
+    need(mixplorer_installed(), "未找到已安装的 com.mixplorer")
 
 
 def apk(c, path):
@@ -988,7 +1032,9 @@ def android_action(c, op, args):
             android("getprop", "init.svc_debug_pid.vendor.media.omx"),
         )
     elif op == "apk":
-        loc = args[0] if args else ask("APK 绝对路径，或 localsend")
+        loc = args[0] if args else ask("APK 绝对路径、mixplorer 或 localsend")
+        if loc == "mixplorer":
+            return ensure_mixplorer(c)
         apk(c, download(c, "LocalSend.apk") if loc == "localsend" else loc)
     elif op in ("resolution", "dpi", "fps", "config"):
         edit(
