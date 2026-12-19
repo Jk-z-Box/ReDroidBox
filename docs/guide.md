@@ -45,6 +45,26 @@ bash install.sh --localsend --nexus /root/import/nexus.xml --apk-dir /root/impor
 
 打开微力同步管理页，自行配置同步设备、分享密钥和目录。若希望新照片进入媒体库，选择 `/mnt/data/Shared` 或其子目录。`rbox sync update` 会重新安装当前发布版锁定的微力同步版本。
 
+### 局域网与远程管理
+
+新安装默认开启 LocalSend 1.19.0，使用 TCP 和 UDP 6680。自定义安装时可跳过，或设置 JSON 字段 `localsend`、`localsend_port`、`android_ip`。独立地址留空时使用 Bridge。升级旧版会保留原来的应用和设置，需运行 `rbox localsend enable 6680` 开启托管。管理服务会在 Android 启动后拉起应用，允许通知和后台待机。修改端口前请结束传输。
+
+| 命令 | 操作 |
+|---|---|
+| `rbox network status` | 查看配置、当前模式和端口 |
+| `rbox network test` | 核对本机网络与托管应用。另用真实客户端查找设备 |
+| `rbox network switch macvlan 192.0.2.17` | 将示例地址替换为已预留的同网段 IPv4 |
+| `rbox network rollback` | 移除独立网卡，恢复 Bridge |
+| `rbox localsend port 6680` | 更新 Android 偏好设置并重新启动应用。其他设备也要使用相同端口 |
+| `rbox sync remote` | 检查未登录的请求是否被两处入口拒绝。授权的手机仍需验证实际远程会话 |
+| `rbox cert renew` | 续签微力同步证书，重启其网页代理。核对新证书指纹后重新信任 |
+
+Bridge 模式仅为托管的 LocalSend 转发同网段发现报文和文件传输，依赖 Docker 的 iptables 和 DOCKER-USER 链。Macvlan 模式在 Android 网络命名空间内另建 rdlan。Farm、宿主访问和外网默认路由继续走网桥。局域网和组播使用独立地址，微力同步继续运行在 Debian 上。独立网卡的 IPv6 入站和非局域网入站被阻止。独立地址上的 ADB 仅在主机 ADB 端口为 5555 且允许局域网访问时可用，白名单仍生效。改用其他端口时请连接主机地址。
+
+路由器应将独立地址排除在动态地址池之外。切换前探测地址冲突并检查网关，切换失败会恢复原配置。启动时无法创建独立网卡则回退 Bridge。运行时连续三次网关检查失败会重启网络服务。检查 `journalctl -u rbox-network`，排除地址冲突、多 MAC 限制、无线客户端隔离或组播过滤后重新切换。切换暂时中断独立地址的连接。
+
+网页控制在同一端口发布 TCP 和 UDP，支持 HTTP/3。微力同步 LAN 入口仅接受配置网段的 HTTPS 访问，独立代理转发到本机回环 HTTP。每天检查证书，剩余不足 30 天自动续签。远程管理需要完成配对并授予权限。
+
 ### 远程 ADB 与 scrcpy
 
 在客户端安装 adb 和 scrcpy，用 `rbox info` 输出的实际地址连接。首次连接请通过可信的网页投屏核对并批准客户端，或者将客户端的 `adbkey.pub` 公钥复制到 Debian，运行 `rbox adb auth add /root/adbkey.pub`。导入和撤销密钥会重启 Android。请勿传输客户端私钥。
@@ -63,7 +83,7 @@ bash install.sh --localsend --nexus /root/import/nexus.xml --apk-dir /root/impor
 | `rbox adb reset` | 恢复局域网、5555、RSA，清空网络白名单，保留已授权公钥 |
 | `rbox adb doctor`、`rbox adb logs` | 检查服务和查看转发日志 |
 
-外部 ADB 经 Debian 上的 TCP 转发服务接入。内部 Farm 使用独立密钥从 Docker 网络访问。网络白名单仅控制转发入口，Docker 网络和主机上的直接连接需另行隔离。访问范围与 RSA 认证是两个设置。关闭 RSA 后可直接控制 Android，务必保持启用。
+外部 ADB 经 Debian 上的 TCP 转发服务接入。内部 Farm 使用独立密钥从 Docker 网络访问。网络白名单控制主机转发入口和独立地址的 ADB，Docker 网络和主机上的直接连接需另行隔离。访问范围与 RSA 认证是两个设置。关闭 RSA 后可直接控制 Android，务必保持启用。
 
 ### 存储和媒体
 

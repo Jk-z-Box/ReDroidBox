@@ -67,7 +67,9 @@ def modules(c):
     if not Path("/sys/module/binder_linux").exists():
         run("modprobe", "binder_linux", opts)
     if not all(Path("/dev", x).is_char_device() for x in names):
-        existing = Path("/sys/module/binder_linux/parameters/devices").read_text().strip().split(",")
+        existing = (
+            Path("/sys/module/binder_linux/parameters/devices").read_text().strip().split(",")
+        )
         need(
             len(existing) >= 3
             and all(
@@ -95,7 +97,9 @@ def binder_nodes(c):
     folder = Path("/dev/rbox-private")
     folder.mkdir(exist_ok=True, mode=0o700)
     need(
-        not folder.is_symlink() and folder.stat().st_uid == 0 and folder.stat().st_mode & 0o077 == 0,
+        not folder.is_symlink()
+        and folder.stat().st_uid == 0
+        and folder.stat().st_mode & 0o077 == 0,
         "Binder 私有目录权限异常",
     )
     for name in c["binder"]:
@@ -212,7 +216,7 @@ https://%s:8443 {
             "proxy",
             "rbox-base-proxy:pinned",
             depends_on=["farm"],
-            ports=[f"{ip}:{port}:8443/tcp"],
+            ports=[f"{ip}:{port}:8443/tcp", f"{ip}:{port}:8443/udp"],
             volumes=[str(h / "web") + ":/etc/caddy:ro", str(h / "tls") + ":/data"],
         ),
     }
@@ -314,6 +318,103 @@ WantedBy=multi-user.target
 """,
         0o644,
     )
+    put(
+        UNIT / "rbox-network.service",
+        f"""[Unit]
+Description=ReDroidBox LAN and LocalSend
+After=rbox.service
+Requires=rbox.service
+PartOf=rbox.service
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/bin/python3 -I {CODE}/lib/network.py {CONF}
+RuntimeDirectory=rbox-network
+Restart=always
+RestartSec=8
+TimeoutStopSec=40
+KillMode=mixed
+UMask=0077
+[Install]
+WantedBy=rbox.service
+""",
+        0o644,
+    )
+    put(
+        "/etc/rbox-sync-web.Caddyfile",
+        f"""{{
+ admin off
+ persist_config off
+ auto_https disable_redirects
+ default_sni {ip}
+ servers {{
+  protocols h1 h2
+ }}
+}}
+https://{ip}:{c["sync_port"]} {{
+ bind {ip}
+ tls {VS}/state/https-cert.pem {VS}/state/https-key.pem
+ @outside not remote_ip {net}
+ respond @outside 403
+ reverse_proxy 127.0.0.1:{c["sync_port"]}
+}}
+""",
+        0o644,
+    )
+    put(
+        UNIT / "rbox-sync-web.service",
+        f"""[Unit]
+Description=VerySync LAN HTTPS
+After=network-online.target rbox-sync.service
+Requires=rbox-sync.service
+PartOf=rbox-sync.service
+StartLimitIntervalSec=0
+[Service]
+User=rboxsync
+Group=rboxsync
+Environment=HOME={VS}
+WorkingDirectory={VS}
+ExecStart=/usr/local/bin/rbox-caddy run --config /etc/rbox-sync-web.Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths={VS}
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+UMask=0077
+[Install]
+WantedBy=rbox-sync.service
+""",
+        0o644,
+    )
+    put(
+        UNIT / "rbox-cert.service",
+        f"""[Unit]
+Description=Check VerySync HTTPS certificate
+After=network-online.target rbox-sync-web.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I {CODE}/lib/vs_tls.py {ip} {c["sync_port"]} {VS}/state rboxsync rbox-sync-web
+""",
+        0o644,
+    )
+    put(
+        UNIT / "rbox-cert.timer",
+        """[Unit]
+Description=Daily VerySync HTTPS certificate check
+[Timer]
+OnCalendar=*-*-* 04:20:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+""",
+        0o644,
+    )
     service("daemon-reload")
 
 
@@ -373,9 +474,12 @@ def relay(c):
         "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
         "rbox-android",
     )
-    policy = {"local": ["127.0.0.1/32"], "lan": [c["lan"]], "allow": c["allow"], "all": ["0.0.0.0/0"]}[
-        c["adb_mode"]
-    ]
+    policy = {
+        "local": ["127.0.0.1/32"],
+        "lan": [c["lan"]],
+        "allow": c["allow"],
+        "all": ["0.0.0.0/0"],
+    }[c["adb_mode"]]
     need(policy, "请设置允许的网段")
     bind = "127.0.0.1" if c["adb_mode"] == "local" else c["ip"]
     # Bind only the designated IPv4, with no published Docker ADB port.
@@ -420,8 +524,13 @@ def vs_set(c, pw):
             capture=True,
         )
     need((d / "setting.dat").exists(), "请先运行 rbox sync password")
-    address = f"{c['ip']}:{c['sync_port']}"
-    if (VS / "address").exists() and (VS / "address").read_text() == address:
+    address = f"127.0.0.1:{c['sync_port']}"
+    signature = address + " " + c["ip"]
+    if (
+        (VS / "address").exists()
+        and (VS / "address").read_text() == signature
+        and all((d / f).is_file() for f in ("https-cert.pem", "https-key.pem"))
+    ):
         return
     # A private network namespace prevents exposure while enabling TLS.
     for s in ["https-cert.pem", "https-key.pem"]:
@@ -436,7 +545,7 @@ def vs_set(c, pw):
         "-pkeyopt",
         "ec_paramgen_curve:prime256v1",
         "-days",
-        "730",
+        "365",
         "-keyout",
         d / "https-key.pem",
         "-out",
@@ -444,7 +553,11 @@ def vs_set(c, pw):
         "-subj",
         "/CN=" + c["ip"],
         "-addext",
-        "subjectAltName=IP:" + c["ip"],
+        "subjectAltName=IP:" + c["ip"] + ",IP:127.0.0.1,DNS:localhost",
+        "-addext",
+        "basicConstraints=critical,CA:FALSE",
+        "-addext",
+        "extendedKeyUsage=serverAuth",
         capture=True,
     )
     for s in ["https-cert.pem", "https-key.pem"]:
@@ -480,6 +593,8 @@ def vs_set(c, pw):
             c["ip"],
             (VS / "address").read_text().split(":")[0] if (VS / "address").exists() else c["ip"],
         }:
+            if ip == "127.0.0.1":
+                continue
             run(
                 "nsenter",
                 "-t",
@@ -514,11 +629,11 @@ def vs_set(c, pw):
             ).stdout.strip()
 
         wait_for(lambda: cli("raw-address", "get") != "", "微力同步配置端未就绪", 35)
-        cli("raw-use-tls", "set", "true")
-        wait_for(lambda: cli("raw-use-tls", "get") == "true", "未启用 TLS", 25)
         cli("raw-address", "set", address)
         wait_for(lambda: cli("raw-address", "get") == address, "微力同步地址未生效", 25)
-        put(VS / "address", address)
+        cli("raw-use-tls", "set", "false")
+        wait_for(lambda: cli("raw-use-tls", "get") == "false", "回环 HTTP 未就绪", 25)
+        put(VS / "address", signature)
     finally:
         service("stop", "rbox-vs-setup", check=False)
 
@@ -528,7 +643,8 @@ def targets(c):
         ["rbox"]
         + (["rbox-adb"] if c["adb_mode"] != "off" else [])
         + (["rbox-media"] if c["media"] else [])
-        + (["rbox-sync"] if c["sync"] else [])
+        + (["rbox-network"] if c["android_ip"] or c["localsend"] else [])
+        + (["rbox-sync", "rbox-sync-web", "rbox-cert.timer"] if c["sync"] else [])
     )
 
 
@@ -565,5 +681,5 @@ def start(c):
 
 
 def stop(c):
-    service("stop", *SERVICES)
+    service("stop", *[u for u in SERVICES if (UNIT / (u if "." in u else u + ".service")).exists()])
     dc(c, "stop", "-t", "10", check=False)

@@ -76,7 +76,7 @@ class Components(unittest.TestCase):
                 main.ensure_mixplorer(self.cfg)
 
     def test_disabled_app_is_skipped(self):
-        cfg = dict(self.cfg, mixplorer=False, web=False, sync=False)
+        cfg = dict(self.cfg, mixplorer=False, web=False, sync=False, localsend=False)
         with (
             patch.multiple(
                 main,

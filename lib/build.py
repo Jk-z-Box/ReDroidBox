@@ -147,7 +147,12 @@ def build_android(c):
                 dest = b / "layer" / p
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 run("docker", "cp", cid + ":/" + p, dest)
-            run("docker", "cp", cid + ":/system/framework/framework-res.apk", b / "framework-res.apk")
+            run(
+                "docker",
+                "cp",
+                cid + ":/system/framework/framework-res.apk",
+                b / "framework-res.apk",
+            )
         finally:
             run("docker", "rm", "-v", cid)
         env = dict(
@@ -193,6 +198,16 @@ def build_web(c):
 
 
 def build_sync(c):
+    tag = image("proxy")
+    container = out("docker", "create", tag)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "caddy"
+            run("docker", "cp", container + ":/usr/bin/caddy", binary)
+            put("/usr/local/bin/rbox-caddy", binary.read_bytes(), 0o755)
+    finally:
+        run("docker", "rm", "-v", container)
+
     with tarfile.open(download(c, "vs.tar.gz")) as tar:
         data = tar.extractfile("verysync-linux-amd64-v2.33.2/verysync").read()
     need(

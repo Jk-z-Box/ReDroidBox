@@ -1,5 +1,12 @@
 # 发布记录
 
+## v1.1.0 · 2026-12-20
+
+- 新安装默认托管 LocalSend 1.19.0，提供 Bridge 局域网发现、可选 Macvlan 独立 IP、地址冲突检查和回退。
+- 微力同步原生管理入口改用回环 HTTP，局域网使用 HTTPS，增加证书续期和远程管理检测。
+- 网页控制增加 HTTP/3。管理菜单新增网络切换、LocalSend 端口和连接检测。保留 MiXplorer、内置 nexus.xml 和原有共享目录。
+- 升级前建议执行 `rbox backup full`，共享文件另行备份。升级后如需托管 LocalSend，运行 `rbox localsend enable 6680`。
+
 ## v1.0.2 · 2026-12-16
 
 - 默认安装 MiXplorer 6.68.4，内置 `nexus.xml`，自定义安装可分别关闭。

@@ -4,10 +4,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime import *
+import manage_lan as lan
 from build import build_android, download
 import argparse, copy, tarfile, base64, fcntl
 
-PACKAGES = "acl adb ca-certificates iproute2 iptables kmod openssl curl python3-bcrypt aapt apksigner zipalign default-jre-headless".split()
+PACKAGES = "acl adb ca-certificates nftables iputils-arping iproute2 iptables kmod openssl curl python3-bcrypt aapt apksigner zipalign default-jre-headless".split()
 
 
 def deploy(src):
@@ -46,7 +47,9 @@ def deploy(src):
 def install(args):
     p = argparse.ArgumentParser()
     p.add_argument(
-        "--config", type=Path, help="root-only JSON; web_password, sync_password and optional settings"
+        "--config",
+        type=Path,
+        help="root-only JSON; web_password, sync_password and optional settings",
     )
     p.add_argument("--cache", type=Path)
     p.add_argument("--repair", action="store_true")
@@ -55,7 +58,9 @@ def install(args):
     xml.add_argument("--no-nexus", action="store_true", help="跳过 nexus.xml")
     p.add_argument("--no-mixplorer", action="store_true", help="跳过 MiXplorer")
     p.add_argument("--apk-dir", type=Path)
-    p.add_argument("--localsend", action="store_true")
+    ls = p.add_mutually_exclusive_group()
+    ls.add_argument("--localsend", action="store_true")
+    ls.add_argument("--no-localsend", action="store_true")
     a = p.parse_args(args)
     if a.repair:
         need(CONF.exists(), "找不到已有安装")
@@ -63,7 +68,8 @@ def install(args):
         return repair(read())
     need(
         not any(
-            x.exists() for x in (ETC, CODE, VS, Path("/usr/local/bin/rbox"), UNIT / "rbox.service", PID)
+            x.exists()
+            for x in (ETC, CODE, VS, Path("/usr/local/bin/rbox"), UNIT / "rbox.service", PID)
         ),
         "检测到同名文件。请检查旧安装，避免覆盖。",
     )
@@ -128,11 +134,17 @@ def install(args):
                     custom_xml = ask("本地 nexus.xml 路径，回车使用内置文件")
                     if custom_xml:
                         nexus = Path(custom_xml)
-            a.localsend = a.localsend or confirm("安装 LocalSend？")
+            c["localsend"] = not a.no_localsend and (
+                a.localsend or confirm("安装并管理 LocalSend？", True)
+            )
+            if c["localsend"]:
+                c["localsend_port"] = int(ask("LocalSend 端口", 6680))
             if not a.apk_dir:
                 loc = ask("本地 APK 目录，回车跳过")
                 if loc:
                     a.apk_dir = Path(loc)
+        if confirm("为 Android 增加独立局域网地址？默认 Bridge"):
+            c["android_ip"] = ask("路由器已预留的 IPv4")
         c["web_user"] = ask("Web 用户名", "admin")
         pw = passinput("Web 密码")
         sp = None
@@ -160,6 +172,10 @@ def install(args):
         )
         print("第三方组件按各自许可提供，请在安装前确认。")
         need(confirm("确认安装？"), "已取消")
+    if a.no_localsend:
+        c["localsend"] = False
+    if a.localsend:
+        c["localsend"] = True
     if a.no_mixplorer:
         c["mixplorer"] = False
     if a.no_nexus:
@@ -187,6 +203,8 @@ def install(args):
             available(
                 c[k + "_port"], "127.0.0.1" if k == "adb" and c["adb_mode"] == "local" else c["ip"]
             )
+    if c["localsend"]:
+        available(c["localsend_port"], c["ip"])
     need(shutil.disk_usage("/").free > 6 * 1024**3, "系统盘可用空间不足 6 GB")
     env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
     deps = PACKAGES.copy()
@@ -223,8 +241,6 @@ def install(args):
     deploy(ROOT)
     save(c)
     provision(c, sp)
-    if a.localsend:
-        apk(c, download(c, "LocalSend.apk"))
     if a.apk_dir:
         for f in sorted(a.apk_dir.glob("*.apk")):
             apk(c, f)
@@ -249,11 +265,42 @@ def provision(c, sp=None):
     start(c)
     if c["mixplorer"]:
         ensure_mixplorer(c)
+    if c["localsend"]:
+        service("stop", "rbox-network")
+        try:
+            if not android("pm", "path", lan.APP, check=False):
+                path = download(c, "LocalSend.apk")
+                run("apksigner", "verify", path, capture=True)
+                apk(c, path)
+            lan.configure_app(c)
+        finally:
+            service("start", "rbox-network")
+        wait_for(lambda: lan.network.STATE.exists(), "网络服务未就绪", 40)
+        if lan.state() != "bridge fallback":
+            lan.ready(c)
+    elif c["android_ip"]:
+        wait_for(lambda: lan.network.STATE.exists(), "独立网络未就绪", 40)
+    if c["android_ip"] and lan.state() == "bridge fallback":
+        print("独立地址失败，已回退 Bridge。请检查路由和地址预留。")
+        c["android_ip"] = ""
+        save(c)
+        if c["localsend"]:
+            lan.ready(c)
+        else:
+            service("disable", "--now", "rbox-network")
     issues = doctor(c)
     need(not issues, "存在未通过的检查：" + ", ".join(issues) + "。请运行 rbox doctor 和 rbox logs")
 
 
 def repair(c):
+    missing = [
+        pkg
+        for pkg in ("iputils-arping", "nftables")
+        if out("dpkg-query", "-W", "-f=${Status}", pkg, check=False) != "install ok installed"
+    ]
+    if missing:
+        run("apt-get", "update")
+        run("apt-get", "install", "-y", "--no-install-recommends", *missing)
     if (UNIT / "rbox.service").exists():
         stop(c)
     provision(c)
@@ -264,8 +311,12 @@ def info(c):
     print("ReDroidBox", VERSION, "| Android 13 |", ip, "|", c["home"])
     print("Web", f"https://{ip}:{c['web_port']}/", c["web_user"], "启用" if c["web"] else "关闭")
     print(
-        "VerySync", f"https://{ip}:{c['sync_port']}/", c["sync_user"], "启用" if c["sync"] else "关闭"
+        "VerySync",
+        f"https://{ip}:{c['sync_port']}/",
+        c["sync_user"],
+        "启用" if c["sync"] else "关闭",
     )
+    lan.report(c)
     print("ADB", c["adb_mode"], "RSA", c["rsa"], "共享", c["storage"])
     if c["adb_mode"] != "off":
         addr = ("127.0.0.1" if c["adb_mode"] == "local" else ip) + ":" + str(c["adb_port"])
@@ -292,7 +343,18 @@ def status(c):
         shutil.disk_usage(c["home"]).free // 2**30,
     )
     print(
-        out("journalctl", "-b", "-u", "rbox-media", "-o", "cat", "-n", "3", "--no-pager", check=False)
+        out(
+            "journalctl",
+            "-b",
+            "-u",
+            "rbox-media",
+            "-o",
+            "cat",
+            "-n",
+            "3",
+            "--no-pager",
+            check=False,
+        )
     )
 
 
@@ -308,6 +370,8 @@ def doctor(c):
         if not ok:
             bad.append(label)
 
+    if c["android_ip"] or c["localsend"]:
+        verify("局域网和 LocalSend", lambda: lan.check(c))
     for name in targets(c):
         verify(name, lambda: active(name))
     if c["limit_pid"]:
@@ -338,7 +402,16 @@ def doctor(c):
         verify(
             "Farm ADB",
             lambda: (
-                out("docker", "exec", "rbox-farm", "adb", "-s", "redroid:5555", "get-state", timeout=8)
+                out(
+                    "docker",
+                    "exec",
+                    "rbox-farm",
+                    "adb",
+                    "-s",
+                    "redroid:5555",
+                    "get-state",
+                    timeout=8,
+                )
                 == "device"
             ),
         )
@@ -433,7 +506,9 @@ def apk(c, path):
 
 def web_apply(c):
     if c["web"]:
-        if run("docker", "image", "inspect", "rbox-farm:current", capture=True, check=False).returncode:
+        if run(
+            "docker", "image", "inspect", "rbox-farm:current", capture=True, check=False
+        ).returncode:
             build_web(c)
         dc(c, "up", "-d", "--no-deps", "farm", "proxy")
         dc(c, "restart", "proxy")
@@ -486,7 +561,9 @@ def apply(c, kind="all", sp=None):
             or prior["ip"] != v["ip"]
             or password
         ):
-            if not Path("/usr/local/bin/rbox-verysync").exists():
+            if not all(
+                Path("/usr/local/bin/" + n).exists() for n in ("rbox-verysync", "rbox-caddy")
+            ):
                 build_sync(v)
             vs_set(v, password)
         save(v)
@@ -495,10 +572,18 @@ def apply(c, kind="all", sp=None):
         if kind in ("storage", "all"):
             if was:
                 start(v)
+        elif kind == "sync":
+            service(
+                "restart" if v["sync"] else "stop", "rbox-sync", "rbox-sync-web", "rbox-cert.timer"
+            )
+            if v["sync"]:
+                wait_for(lambda: remote_ok(v), "微力同步管理端未就绪", 35)
         elif kind == "web":
             if was:
                 web_apply(v)
         else:
+            if kind == "adb" and was and v["android_ip"]:
+                service("restart", "rbox-network")
             unit = "rbox-" + kind
             if unit in targets(v) and (was or kind == "sync"):
                 service("restart", unit)
@@ -589,7 +674,33 @@ def web(c, op):
     info(c)
 
 
+def remote_ok(c):
+    for addr in ("http://127.0.0.1", "https://" + c["ip"]):
+        code = out(
+            "curl",
+            "--noproxy",
+            "*",
+            "-sS",
+            "-m",
+            "4",
+            "--cacert",
+            VS / "state/https-cert.pem",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            addr + ":" + str(c["sync_port"]) + "/rest/system/version",
+        )
+        if code not in ("401", "403"):
+            return False
+    return True
+
+
 def sync(c, op):
+    if op == "remote":
+        need(c["sync"] and remote_ok(c), "检查微力同步回环和 LAN HTTPS 服务")
+        print("本机 HTTP、局域网 HTTPS 和未登录访问限制正常。请从已授权手机确认远程管理。")
+        return
     if op in ("user", "password"):
         need(c["sync"], "请先启动微力同步")
         if op == "user":
@@ -600,20 +711,34 @@ def sync(c, op):
     if op in ("on", "off", "start", "stop"):
         c["sync"] = op in ("on", "start")
         sp = (
-            passinput("微力同步密码") if c["sync"] and not (VS / "state/setting.dat").exists() else None
+            passinput("微力同步密码")
+            if c["sync"] and not (VS / "state/setting.dat").exists()
+            else None
         )
         return apply(c, "sync", sp)
     if op == "restart":
-        return service("restart", "rbox-sync")
+        return service("restart", "rbox-sync", "rbox-sync-web")
     if op == "logs":
         return logs("rbox-sync")
     if op == "update":
         need(c["sync"], "微力同步未启用")
         build_sync(c)
-        return service("restart", "rbox-sync")
+        return service("restart", "rbox-sync", "rbox-sync-web")
     need(op == "status", "未知同步操作")
     info(c)
     run("systemctl", "status", "rbox-sync", "--no-pager", check=False)
+
+
+def direct_adb(c, who=None):
+    if c["android_ip"] and lan.state().startswith("macvlan "):
+        pid, _ = lan.network.identify(c)
+        args = ["ss", "-Htn"]
+        if who:
+            args.append("-K")
+        args += ["state", "established", "src", c["android_ip"], "sport", "=", ":5555"]
+        if who and who != "all":
+            args += ["dst", str(ipaddress.IPv4Address(who))]
+        print(lan.network.ns(pid, *args))
 
 
 def adb(c, op, args):
@@ -627,6 +752,7 @@ def adb(c, op, args):
         need(c["adb_mode"] != "off", "外部 ADB 已关闭")
         return service("restart", "rbox-adb")
     if op == "clients":
+        direct_adb(c)
         run("ss", "-Htn", "state", "established", "sport", "=", ":" + str(c["adb_port"]))
         if c["web"]:
             run("docker", "exec", "rbox-farm", "adb", "devices")
@@ -636,6 +762,7 @@ def adb(c, op, args):
         if who != "all":
             ipaddress.IPv4Address(who)
         need(active("rbox-adb"), "外部 ADB 未运行")
+        direct_adb(c, who)
         put("/run/rbox-adb/drop", who, 0o644)
         return service("kill", "--kill-whom=main", "--signal=USR1", "rbox-adb")
     if op == "auth":
@@ -817,7 +944,10 @@ def restore(c, name):
         "只接受本机备份目录中的文件名",
     )
     need(
-        p.is_file() and not p.is_symlink() and p.stat().st_uid == 0 and not p.stat().st_mode & 0o022,
+        p.is_file()
+        and not p.is_symlink()
+        and p.stat().st_uid == 0
+        and not p.stat().st_mode & 0o022,
         "拒绝不可信备份",
     )
     need(digest(p) == Path(str(p) + ".sha256").read_text().split()[0], "备份损坏")
@@ -864,6 +994,8 @@ def restore(c, name):
                 moved.append((d, old))
                 shutil.move(source, d)
             init_storage(newer)
+            if newer["sync"]:
+                vs_set(newer, None)
             render(newer)
             enable(newer)
             start(newer)
@@ -957,7 +1089,9 @@ def remove(c):
     dc(c, "down", "--remove-orphans")
     service("disable", *SERVICES)
     for name in SERVICES:
-        (UNIT / (name + ".service")).unlink(missing_ok=True)
+        (UNIT / (name if "." in name else name + ".service")).unlink(missing_ok=True)
+    (UNIT / "rbox-cert.service").unlink(missing_ok=True)
+    Path("/etc/rbox-sync-web.Caddyfile").unlink(missing_ok=True)
     service("daemon-reload")
     if n != "1" and (h / "data").exists():
         need(
@@ -997,6 +1131,7 @@ def remove(c):
             h / "nexus.xml",
             Path("/usr/local/bin/rbox"),
             Path("/usr/local/bin/rbox-verysync"),
+            Path("/usr/local/bin/rbox-caddy"),
             Path("/etc/modules-load.d/redroidbox.conf"),
             Path("/etc/modprobe.d/redroidbox.conf"),
         ]:
@@ -1039,9 +1174,10 @@ def android_action(c, op, args):
     elif op in ("resolution", "dpi", "fps", "config"):
         edit(
             c,
-            {"resolution": ["width", "height"], "config": ["width", "height", "dpi", "fps", "dns"]}.get(
-                op, [op]
-            ),
+            {
+                "resolution": ["width", "height"],
+                "config": ["width", "height", "dpi", "fps", "dns"],
+            }.get(op, [op]),
         )
     elif op == "logs":
         dc(c, "logs", "--tail", "50", "redroid")
@@ -1059,7 +1195,8 @@ MENU = {
         ("微力同步", "sync"),
         ("共享目录", "storage"),
         ("媒体索引", "media"),
-        ("网络与显示配置", "config"),
+        ("局域网与 LocalSend", "network"),
+        ("主机与显示配置", "config"),
         ("开机启动", "boot"),
         ("备份恢复", "save"),
         ("升级", "update"),
@@ -1067,6 +1204,14 @@ MENU = {
         ("日志", "logs"),
         ("修复", "repair"),
         ("卸载", "uninstall"),
+    ],
+    "network": [
+        ("网络状态", "status"),
+        ("检测网络", "test"),
+        ("切换网络", "switch"),
+        ("回退 Bridge", "rollback"),
+        ("托管 LocalSend", "enable"),
+        ("LocalSend 端口", "port"),
     ],
     "service": [("全部启动", "start"), ("全部停止", "stop"), ("全部重启", "restart")],
     "save": [
@@ -1116,6 +1261,8 @@ MENU = {
         ("恢复 LAN 和 RSA", "reset"),
     ],
     "sync": [
+        ("远程管理检测", "remote"),
+        ("续签 HTTPS 证书", "renew"),
         ("状态", "status"),
         ("开启", "start"),
         ("关闭", "stop"),
@@ -1152,7 +1299,9 @@ def menu(section="main"):
     while True:
         print("\n  ReDroidBox  " + VERSION + "    /    " + section + "\n" + "─" * 42)
         if section == "main":
-            print("  ".join(n.removeprefix("rbox-") + (" ●" if active(n) else " ○") for n in SERVICES))
+            print(
+                "  ".join(n.removeprefix("rbox-") + (" ●" if active(n) else " ○") for n in SERVICES)
+            )
             print("Web", read()["ip"], "  PID max", out("sysctl", "-n", "kernel.pid_max"))
         for i, (label, cmd) in enumerate(MENU[section], 1):
             print(f"{i:>2}  {label}")
@@ -1183,7 +1332,10 @@ def dispatch(args):
         print(
             "rbox [status|info|start|stop|restart|config|doctor|logs|backup|restore|autostart|update|repair|uninstall]"
         )
-        for k in ("android", "web", "adb", "sync", "storage", "media"):
+        print(
+            "rbox localsend port [端口] | rbox cert renew | rbox network switch macvlan <预留IPv4>"
+        )
+        for k in ("android", "web", "adb", "sync", "storage", "media", "network"):
             print("rbox", k, " | ".join(x[1] for x in MENU[k]))
         return
     if cmd in MENU and not args:
@@ -1218,6 +1370,30 @@ def dispatch(args):
         android_action(c, op, args[1:])
     elif cmd == "adb":
         adb(c, op, args[1:])
+    elif cmd in ("network", "localsend") and op == "enable":
+        need(active("rbox"), "请先启动 Android")
+        if not android("pm", "path", lan.APP, check=False):
+            path = download(c, "LocalSend.apk")
+            run("apksigner", "verify", path, capture=True)
+            apk(c, path)
+        c["localsend"] = True
+        lan.change(c, "localsend", "port", args[1:] or [str(c["localsend_port"])])
+    elif cmd in ("network", "localsend"):
+        lan.change(c, "localsend" if op == "port" else cmd, op, args[1:])
+    elif cmd in ("sync", "cert") and op == "renew":
+        need(c["sync"], "微力同步未启用")
+        run(
+            "/usr/bin/python3",
+            "-I",
+            CODE / "lib/vs_tls.py",
+            c["ip"],
+            c["sync_port"],
+            VS / "state",
+            "rboxsync",
+            "rbox-sync-web",
+            "--force",
+        )
+        print("请在客户端重新核对并信任证书", VS / "state/https-cert.pem")
     elif cmd == "sync":
         sync(c, op)
     elif cmd == "storage":

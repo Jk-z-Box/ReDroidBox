@@ -12,7 +12,15 @@ UNIT = Path("/etc/systemd/system")
 PID = Path("/etc/sysctl.d/99-redroidbox.conf")
 VERSION = (ROOT / "VERSION").read_text().strip()
 REPO = "Jk-z-Box/ReDroidBox"
-SERVICES = ["rbox", "rbox-media", "rbox-adb", "rbox-sync"]
+SERVICES = [
+    "rbox",
+    "rbox-media",
+    "rbox-adb",
+    "rbox-sync",
+    "rbox-sync-web",
+    "rbox-network",
+    "rbox-cert.timer",
+]
 DEFAULT_SHARES = {"Shared": "rw", "VerySync": "rw", "Download": "rw", "Debian": "ro"}
 
 
@@ -22,7 +30,9 @@ def need(test, msg):
 
 
 def run(*args, capture=False, check=True, **kw):
-    return subprocess.run([str(a) for a in args], check=check, text=True, capture_output=capture, **kw)
+    return subprocess.run(
+        [str(a) for a in args], check=check, text=True, capture_output=capture, **kw
+    )
 
 
 def out(*args, **kw):
@@ -51,6 +61,10 @@ def read(cpath=CONF):
     # Settings and backups from v1.0.0 and v1.0.1 predate both switches.
     c.setdefault("mixplorer", True)
     c.setdefault("nexus", True)
+    # Don't silently add a new listener during an upgrade.
+    c.setdefault("localsend", False)
+    c.setdefault("localsend_port", 6680)
+    c.setdefault("android_ip", "")
     validate(c)
     return c
 
@@ -125,6 +139,9 @@ def defaults(ip, lan):
         media=True,
         pixel=True,
         mixplorer=True,
+        localsend=True,
+        localsend_port=6680,
+        android_ip="",
         nexus=True,
         gapps=True,
         root=True,
@@ -173,6 +190,19 @@ def validate(c):
         need(type(c[k]) is int and lo <= c[k] <= hi, f"{k} 范围 {lo}–{hi}")
     need(c["width"] % 2 == 0 and c["height"] % 2 == 0, "分辨率须为偶数")
     need(len({c[s + "_port"] for s in ("web", "sync", "adb")}) == 3, "端口不能重复")
+    need(isinstance(c["android_ip"], str), "独立地址应为 IPv4 或空字符串")
+    if c["android_ip"]:
+        addr = ipaddress.IPv4Address(c["android_ip"])
+        need(
+            addr in net
+            and addr not in (ip, net.network_address, net.broadcast_address)
+            and not addr.is_multicast,
+            "请填写同一网段内预留的可用地址",
+        )
+    port = c["localsend_port"]
+    need(type(port) is int and 1024 <= port <= 65535, "LocalSend 端口无效")
+    if c["localsend"]:
+        need(port not in (5555, c["web_port"], c["sync_port"], c["adb_port"]), "LocalSend 端口冲突")
     need(c["adb_mode"] in ["off", "local", "lan", "allow", "all"], "ADB 模式无效")
     need(c["adb_mode"] != "allow" or c["allow"], "请填写白名单")
     for n in c["allow"]:

@@ -13,7 +13,7 @@
 使用 root 在交互式 Bash 终端执行。精简系统缺少 curl 时，先运行 `apt-get update && apt-get install -y curl ca-certificates`。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.2/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.1.0/install.sh)
 ```
 
 1. 选择 **1 完整安装** 或 **2 自定义安装**。核对识别出的主机 IP 和网段。
@@ -21,7 +21,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.2/i
 3. 确认安装。脚本按需安装依赖，下载并校验第三方组件，构建本地镜像，配置系统服务并执行健康检查。
 4. 运行 `rbox info` 查看本机地址。首次使用浏览器时先核对证书。打开微力同步后，自行添加同步任务并指定本机目录。
 
-重复运行安装命令会识别已有 ReDroidBox。程序不会自动接管旧部署或迁移个人文件。需要先审查源码时可从 [v1.0.2](https://github.com/Jk-z-Box/ReDroidBox/releases/tag/v1.0.2) 下载源码包，在解压目录下执行 `sha256sum -c SHA256SUMS` 和 `bash install.sh`。
+重复运行安装命令会识别已有 ReDroidBox。程序不会自动接管旧部署或迁移个人文件。需要先审查源码时可从 [v1.1.0](https://github.com/Jk-z-Box/ReDroidBox/releases/tag/v1.1.0) 下载源码包，在解压目录下执行 `sha256sum -c SHA256SUMS` 和 `bash install.sh`。
 
 ## 连接方式
 
@@ -30,6 +30,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.0.2/i
 | 网页控制 | `https://主机IP:8443/` | Farm + Caddy，局域网 HTTPS，安装时设置的 Web 账号 |
 | 微力同步 | `https://主机IP:8886/` | 独立 HTTPS 管理页面，使用微力同步账号 |
 | 远程 scrcpy | `主机IP:5555` | 客户端直接连接 ADB，默认局域网并启用 RSA |
+| LocalSend | `主机IP:6680` 或独立 IP | 发送端和接收端使用相同端口，UDP 发现、TCP 传输 |
 | 本机管理 | `rbox` | 在 Debian 终端运行，需 root 权限 |
 
 网页与外部 ADB 使用独立连接。`rbox adb off` 可以关闭外部端口，网页投屏仍可使用。要允许所有 IPv4 来源连接指定的主机地址，可运行 `rbox adb access all` 并确认，建议保留 RSA。请勿在路由器上把 ADB 转发到公网。
@@ -46,6 +47,22 @@ rbox storage test           # 验证微力同步账户与 Android 的读写权�
 rbox media check            # 对照共享文件和 Android 媒体库
 rbox help                   # 快捷指令列表
 ```
+
+## 局域网与远程管理
+
+新安装默认 Bridge。需要让 Android 直接参与局域网发现时，可在安装时填写路由器已预留的独立 IPv4，或用 `rbox network switch macvlan <预留IPv4>`。保留内部网桥和宿主地址，网页、微力同步及原有 ADB 命令不变。独立地址仅限可信局域网。虚拟交换机需允许同一端口使用多个 MAC 地址。详见[网络操作和故障回退](docs/guide.md#局域网与远程管理)。
+
+```bash
+rbox network status         # 配置和实际模式
+rbox network test           # 本机接口、规则和 LocalSend 监听状态
+rbox network rollback       # 回到 Bridge
+rbox localsend enable 6680  # 旧版升级后启用 LocalSend 管理
+rbox localsend port 6680    # 修改端口
+rbox sync remote            # 检测回环和 LAN 管理入口
+rbox cert renew             # 手动续签微力同步 HTTPS 证书
+```
+
+网页控制支持 HTTP/3 和 TCP。微力同步外部继续使用 HTTPS，原生管理服务仅监听本机回环。升级后请核对新的微力同步证书。旧版升级不会自动增加 LocalSend 监听端口。
 
 ## 默认共享目录
 
@@ -64,7 +81,7 @@ rbox help                   # 快捷指令列表
 
 此版本仅提供 **Android 13 x86_64**。完整安装启用 Google 套件、Magisk、Google Pixel 属性、1080 × 1920、420 dpi、30 fps 和开机启动。自定义安装可分别关闭相关组件、修改分辨率和网络参数。指定机型属性不会赋予设备认证或云存储权益。
 
-**MiXplorer 6.68.4 和 `nexus.xml` 默认启用**。安装器会下载并校验 MiXplorer，自动安装到 Android 主用户，并将内置配置写入 `/system/etc/sysconfig/nexus.xml`。自定义安装可关闭任一项或指定自己的 XML。LocalSend 仍可选。
+**MiXplorer 6.68.4 和 `nexus.xml` 默认启用**。安装器会下载并校验 MiXplorer，自动安装到 Android 主用户，并将内置配置写入 `/system/etc/sysconfig/nexus.xml`。自定义安装可关闭任一项或指定自己的 XML。新装默认安装并管理 LocalSend 1.19.0，可用 `--no-localsend` 跳过。
 
 旧版 ReDroidBox 使用 `rbox update` 升级后会补齐缺失项，保留已有的 MiXplorer 和自定义 XML。详见[组件来源和许可](docs/components.md)。
 

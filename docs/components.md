@@ -13,7 +13,7 @@
 | [VerySync](https://www.verysync.com/) | v2.33.2，独立系统用户和状态目录 |
 | [MiXplorer](https://mixplorer.com/) | 默认安装 6.68.4 通用版，构建号 24112320，包名 `com.mixplorer`，由 Hootan Parsa 签名。可[核对 SHA-256](https://www.apkmirror.com/apk/hootan-parsa/mixplorer/mixplorer-6-68-4-release/mixplorer-6-68-4-apk-download/) |
 | [nexus.xml](../android/nexus.xml) | 默认写入系统 sysconfig，来自 USGP v0.3，包含设备特性和电源管理配置 |
-| [LocalSend](https://github.com/localsend/localsend) | v1.19.0 Android x64，可选 |
+| [LocalSend](https://github.com/localsend/localsend) | v1.19.0 Android x64，新装默认启用，旧版升级可手动启用 |
 | [scrcpy](https://github.com/Genymobile/scrcpy) | 电脑端客户端，由用户在自己的电脑上安装 |
 
 MiXplorer 原始 APK 由 [v1.0.2 发布附件](https://github.com/Jk-z-Box/ReDroidBox/releases/download/v1.0.2/MiXplorer-6.68.4.apk) 提供，安装前校验 SHA-256 和 APK 签名。第三方 APK 和 XML 不适用本项目的 MIT 许可。
