@@ -1,5 +1,32 @@
 # ReDroidBox 管理手册
 
+## 接管模式
+
+适用于已有的特定手动部署。新装和标准 ReDroidBox 升级请使用后面的常规流程。安装器先核对以下条件。
+
+- 原 Compose 项目 `redroid` 使用 `/opt/redroid/compose.yaml` 和 `/opt/redroid/rdctl`。容器名为 `redroid13`、`mywebscrcpy`、`redroid-caddy`，使用主机 IPv4 上的 5555 和 8443 端口。
+- Android 数据仍在 `/opt/redroid/data`。宿主 `/mnt/data` 下有 Shared、VerySync、Download 和只读映射 Debian。
+- 已安装独立的 `redroid-lan`、`redroid-shared-index`、`verysync`、`verysync-web` 和证书定时器。微力同步使用 8886 回环和 HTTPS 代理。此模式需要 v1.2 的独立网卡配置及对应脚本。
+- 机器未被其他 rbox 安装占用。脚本不会接管任意 Docker 实例，也不会合并两套系统。
+
+从源码包执行 `bash install.sh --adopt --check`。检查通过后，执行 `bash install.sh --adopt` 并确认。已核实的非交互环境可用 `--adopt --yes`。原服务不停止。接管标记保存在 `/etc/redroidbox/adopted.json`，管理程序位于 `/usr/local/lib/redroidbox`，入口为 `/usr/local/bin/rbox`。运行 `rbox` 进入 17 项中文菜单，`rbox help` 查看当前模式实际支持的命令。
+
+| 操作 | 接管行为 |
+|---|---|
+| `rbox status`、`rbox doctor` | 实时读取原容器、服务、共享、证书、ADB、DHCP 和 Android 状态。保留原 ADB 策略 |
+| `rbox start`、`rbox stop`、`rbox restart` | 操作现有 Android 和投屏容器，联动独立网络及媒体索引。微力同步单独控制 |
+| `rbox web password`、`rbox sync password` | 修改对应密码前备份，重启相关服务并验证登录。输入两次新密码，失败时恢复原配置。主动修改网页凭据后，旧的明文 web.pass 仅在受限备份中保留 |
+| `rbox adb clients`、`rbox adb info` | 查看连接及入口。Docker 端口映射和原 RSA 策略由旧部署控制，菜单不提供标准版的端口代理和白名单编辑 |
+| `rbox storage test`、`rbox media check` | 用临时文件核对三个可写目录，检查只读映射。显示最近一次媒体索引核对结果，不重建映射 |
+| `rbox network status`、`rbox network renew` | 使用原 redroid-lan 配置和服务。可修改分配模式、主机名、MAC 和 LocalSend 端口。LocalSend 保持手动启动 |
+| `rbox autostart status` | 查看原有自启策略。on/off 作用于现有容器和服务，手工重建容器后需重新核对 |
+| `rbox backup config` | root 私有配置归档与校验文件位于 `/opt/redroid/backup/rbox`，含凭据、密钥和证书，不含 Android 数据、微力同步索引或共享文件 |
+| `rbox backup android`、`rbox restore` | 调用原 rdctl 冷备份和恢复，短暂停服。恢复仅接受原工具生成的 Android 备份，恢复 Android 数据与 Farm 状态。配置归档供人工核对和恢复，宿主文件请另行备份 |
+| `rbox update --check`、`rbox update` | 检查正式版。只更新兼容管理程序，校验版本、兼容标记和清单。更新后健康检查失败则恢复上一版 |
+| `rbox repair`、`rbox detach` | 修复只启动已有服务。撤销接管需要输入 DETACH，管理程序和标记移入受限备份目录，保留当前业务配置和原 rdctl |
+
+下面各节主要说明标准安装。涉及重建镜像、重置系统或删除数据的标准安装操作在兼容模式中不可用。
+
 ## 首次安装
 
 在专用 Debian 13 amd64 系统上以 root 运行 [README](../README.md) 中的安装命令。完整安装默认使用 `/opt/redroidbox` 和 `/mnt/data`，启用所有主要服务。安装目录须为空，四个待共享的子目录也须为空。已有 Docker 的主机需要 Compose V2。内核须提供 `binder_linux` 模块，优先使用 Debian 通用内核。请确保共享盘已挂载且写入 `/etc/fstab`。

@@ -1428,6 +1428,16 @@ def dispatch(args):
 def cli(args, nested=False):
     os.umask(0o077)
     try:
+        if args and args[0] == "_adopt":
+            import adopt
+
+            with open("/run/redroidbox.lock", "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return adopt.install(args[1:], deploy)
+        if (ETC / "adopted.json").exists():
+            import legacy
+
+            return legacy.cli(args, deploy)
         if args and args[0] == "_up":
             return up(read())
         if args and args[0] == "_down":

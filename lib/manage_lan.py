@@ -24,19 +24,25 @@ def prefs(raw, port):
     return ET.tostring(root, encoding="unicode", xml_declaration=True)
 
 
+def app(c, *args, **kwargs):
+    if c.get("container") == "redroid13":
+        return out("docker", "exec", "redroid13", *args, **kwargs)
+    return android(*args, **kwargs)
+
+
 def configure_app(c):
     pid, _ = network.identify(c)
-    if RECEIVER in android("dumpsys", "package", APP):
-        android("pm", "disable", "--user", "0", APP + "/" + RECEIVER)
+    if RECEIVER in app(c, "dumpsys", "package", APP):
+        app(c, "pm", "disable", "--user", "0", APP + "/" + RECEIVER)
     folder = "/data/user/0/" + APP
     file = folder + "/shared_prefs/FlutterSharedPreferences.xml"
-    raw = android("cat", file, check=False)
+    raw = app(c, "cat", file, check=False)
     port = c["localsend_port"]
     if raw and prefs(raw, port) == ET.tostring(
         ET.fromstring(raw), encoding="unicode", xml_declaration=True
     ):
         return
-    uid = android("stat", "-c", "%u", folder)
+    uid = app(c, "stat", "-c", "%u", folder)
     need(uid.isdecimal() and int(uid) >= 10000, "请先安装 LocalSend")
     need(
         not any(
@@ -46,14 +52,14 @@ def configure_app(c):
         ),
         "LocalSend 有连接，请稍后再改端口",
     )
-    android("am", "force-stop", APP)
-    raw = android("cat", file, check=False)
+    app(c, "am", "force-stop", APP)
+    raw = app(c, "cat", file, check=False)
     xml = prefs(raw, port)
     run(
         "docker",
         "exec",
         "-i",
-        "rbox-android",
+        c.get("container", "rbox-android"),
         "sh",
         "-ec",
         """
@@ -118,11 +124,11 @@ def check(c, strict=False):
             )
         network.ns(pid, "nft", "list", "table", "inet", "rbox_lan")
     if c["localsend"]:
-        need(android("pm", "path", APP, check=False), "请先安装 LocalSend")
-        if not android("pidof", APP, check=False):
+        need(app(c, "pm", "path", APP, check=False), "请先安装 LocalSend")
+        if not app(c, "pidof", APP, check=False):
             print("LocalSend 已安装，等待手动打开")
             return True
-        uid = android("stat", "-c", "%u", "/data/user/0/" + APP)
+        uid = app(c, "stat", "-c", "%u", "/data/user/0/" + APP)
         for name, status in [("tcp", "0A"), ("udp", "07")]:
             lines = Path("/proc", pid, "net", name).read_text().splitlines()[1:]
             need(
@@ -195,25 +201,7 @@ def change(c, cmd, op, args):
         )
         return report(c)
     old = read()
-    if cmd == "localsend" and op == "port":
-        need(c["localsend"], "未托管 LocalSend")
-        c["localsend_port"] = int(args[0] if args else ask("LocalSend 端口", c["localsend_port"]))
-    elif cmd == "network" and op in ("switch", "rollback", "dhcp"):
-        mode = {"rollback": "bridge", "dhcp": "dhcp"}.get(op)
-        if mode is None:
-            mode = args[0] if args else ask("bridge / dhcp / macvlan", "dhcp")
-        need(mode in ("bridge", "dhcp", "macvlan", "static"), "请选择 bridge、dhcp 或 macvlan")
-        if mode in ("static", "macvlan"):
-            c["android_ip"] = args[1] if len(args) > 1 else ask("已预留的独立 IPv4")
-            need(c["android_ip"] and c["android_ip"] != "dhcp", "请指定静态地址")
-        else:
-            c["android_ip"] = "dhcp" if mode == "dhcp" else ""
-    elif cmd == "network" and op in ("mac", "hostname"):
-        key = "android_" + op
-        value = args[0] if args else ask("固定 MAC" if op == "mac" else "DHCP 主机名", c[key])
-        c[key] = value.lower() if op == "mac" else value
-    else:
-        raise ValueError("未知网络命令")
+    parameters(c, cmd, op, args)
     validate(c)
     if c["localsend"] and (not old["localsend"] or c["localsend_port"] != old["localsend_port"]):
         available(c["localsend_port"], c["ip"])
@@ -240,3 +228,25 @@ def change(c, cmd, op, args):
         apply_network(old)
         raise
     report(c)
+
+
+def parameters(c, cmd, op, args):
+    if cmd == "localsend" and op == "port":
+        need(c["localsend"], "未托管 LocalSend")
+        c["localsend_port"] = int(args[0] if args else ask("LocalSend 端口", c["localsend_port"]))
+    elif cmd == "network" and op in ("switch", "rollback", "dhcp"):
+        mode = {"rollback": "bridge", "dhcp": "dhcp"}.get(op)
+        if mode is None:
+            mode = args[0] if args else ask("bridge / dhcp / macvlan", "dhcp")
+        need(mode in ("bridge", "dhcp", "macvlan", "static"), "请选择 bridge、dhcp 或 macvlan")
+        if mode in ("static", "macvlan"):
+            c["android_ip"] = args[1] if len(args) > 1 else ask("已预留的独立 IPv4")
+            need(c["android_ip"] and c["android_ip"] != "dhcp", "请指定静态地址")
+        else:
+            c["android_ip"] = "dhcp" if mode == "dhcp" else ""
+    elif cmd == "network" and op in ("mac", "hostname"):
+        key = "android_" + op
+        value = args[0] if args else ask("固定 MAC" if op == "mac" else "DHCP 主机名", c[key])
+        c[key] = value.lower() if op == "mac" else value
+    else:
+        raise ValueError("未知网络命令")

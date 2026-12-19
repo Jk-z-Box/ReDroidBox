@@ -13,7 +13,7 @@
 使用 root 在交互式 Bash 终端执行。精简系统缺少 curl 时，先运行 `apt-get update && apt-get install -y curl ca-certificates`。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.2.0/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.3.0/install.sh)
 ```
 
 1. 选择 **1 完整安装** 或 **2 自定义安装**。核对识别出的主机 IP 和网段。
@@ -21,7 +21,19 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.2.0/i
 3. 确认安装。脚本按需安装依赖，下载并校验第三方组件，构建本地镜像，配置系统服务并执行健康检查。
 4. 运行 `rbox info` 查看本机地址。首次使用浏览器时先核对证书。打开微力同步后，自行添加同步任务并指定本机目录。
 
-重复运行安装命令会识别已有 ReDroidBox。程序不会自动接管旧部署或迁移个人文件。需要先审查源码时可从 [v1.2.0](https://github.com/Jk-z-Box/ReDroidBox/releases/tag/v1.2.0) 下载源码包，在解压目录下执行 `sha256sum -c SHA256SUMS` 和 `bash install.sh`。
+重复运行安装命令会识别已有 ReDroidBox。程序不会自动接管旧部署或迁移个人文件。需要先审查源码时可从 [v1.3.0](https://github.com/Jk-z-Box/ReDroidBox/releases/tag/v1.3.0) 下载源码包，在解压目录下执行 `sha256sum -c SHA256SUMS` 和 `bash install.sh`。
+
+## 接管已有的 rdctl 部署
+
+如果当前机器使用 `/opt/redroid/rdctl`、原三容器 Compose、独立微力同步、redroid-lan 和 Shared 媒体索引，可以单独安装管理菜单。先在 Debian 上以 root 运行只读检查。
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.3.0/install.sh) --adopt --check
+```
+
+检查通过后，去掉最后的 `--check`，按提示确认。安装器备份配置，保留原容器、应用数据、账号、DHCP、MAC、ACL、证书和开机策略。普通安装命令不会自动接管。
+
+`rbox` 打开兼容菜单。运行 `rbox help` 查看可用命令，`rbox doctor` 核对健康。接管模式中的 `rbox update` 只更新兼容管理程序，`rbox detach` 只撤销管理入口。原 `rdctl` 仍然可用。使用前请阅读[支持的布局、备份范围和功能区别](docs/guide.md#接管模式)。
 
 ## 连接方式
 
