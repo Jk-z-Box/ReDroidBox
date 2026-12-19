@@ -4,7 +4,8 @@ from core import *
 import network
 import xml.etree.ElementTree as ET
 
-APP = network.APP
+APP = "org.localsend.localsend_app"
+RECEIVER = "com.pravera.flutter_foreground_task.service.RebootReceiver"
 
 
 def prefs(raw, port):
@@ -25,6 +26,8 @@ def prefs(raw, port):
 
 def configure_app(c):
     pid, _ = network.identify(c)
+    if RECEIVER in android("dumpsys", "package", APP):
+        android("pm", "disable", "--user", "0", APP + "/" + RECEIVER)
     folder = "/data/user/0/" + APP
     file = folder + "/shared_prefs/FlutterSharedPreferences.xml"
     raw = android("cat", file, check=False)
@@ -80,19 +83,45 @@ def state():
     return network.STATE.read_text().strip() if network.STATE.exists() else "bridge (unmanaged)"
 
 
-def check(c):
+def current_ip():
+    value = state().split()
+    return str(ipaddress.IPv4Address(value[1])) if len(value) == 2 and value[0] == "macvlan" else ""
+
+
+def link_info():
+    try:
+        return json.loads(lease.INFO.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def check(c, strict=False):
     pid, _ = network.identify(c)
-    if c["android_ip"]:
+    if c["android_ip"] and not strict and state() == "bridge fallback":
+        print("警告：当前回退至 Bridge，正在重试独立网络。")
+    elif c["android_ip"]:
+        addr = current_ip()
         need(
-            state() == "macvlan " + c["android_ip"] and network.owned(pid),
+            addr and c["android_ip"] in ("dhcp", addr) and network.owned(pid),
             "独立地址未生效，检查 journalctl -u rbox-network",
         )
+        need(addr + "/" in network.ns(pid, "ip", "-4", "addr", "show", "rdlan"), "独立地址缺失")
         need(
-            c["android_ip"] + "/" in network.ns(pid, "ip", "-4", "addr", "show", "rdlan"),
-            "独立地址缺失",
+            c["android_mac"].lower() in network.ns(pid, "ip", "link", "show", "rdlan").lower(),
+            "MAC 地址不匹配",
         )
+        if c["android_ip"] == "dhcp":
+            data = link_info()
+            need(
+                data.get("ip") == addr and data.get("expires", 0) > time.monotonic(),
+                "DHCP 租约已过期",
+            )
         network.ns(pid, "nft", "list", "table", "inet", "rbox_lan")
     if c["localsend"]:
+        need(android("pm", "path", APP, check=False), "请先安装 LocalSend")
+        if not android("pidof", APP, check=False):
+            print("LocalSend 已安装，等待手动打开")
+            return True
         uid = android("stat", "-c", "%u", "/data/user/0/" + APP)
         for name, status in [("tcp", "0A"), ("udp", "07")]:
             lines = Path("/proc", pid, "net", name).read_text().splitlines()[1:]
@@ -105,10 +134,10 @@ def check(c):
             )
         multicast = Path("/proc", pid, "net/igmp").read_text()
         need(
-            "A70000E0" in (multicast.partition("rdlan")[2] if c["android_ip"] else multicast),
+            "A70000E0" in (multicast.partition("rdlan")[2] if current_ip() else multicast),
             "LocalSend 组播未就绪",
         )
-        if not c["android_ip"]:
+        if not current_ip():
             need(
                 "rbox-localsend" in out("iptables", "-w", "4", "-t", "nat", "-S", "PREROUTING"),
                 "Bridge 转发未就绪",
@@ -119,7 +148,7 @@ def check(c):
 def ready(c):
     def probe():
         try:
-            return check(c)
+            return check(c, strict=True)
         except ValueError:
             return False
 
@@ -128,7 +157,20 @@ def ready(c):
 
 def report(c):
     print("配置", c["android_ip"] or "Bridge", "当前", state())
-    print("LocalSend", c["localsend_port"] if c["localsend"] else "未托管")
+    print("固定 MAC", c["android_mac"], "DHCP 主机名", c["android_hostname"])
+    data = link_info()
+    if data.get("lease") and current_ip():
+        print(
+            "DHCP 服务器",
+            data["server"],
+            "网关",
+            data["gateway"],
+            "DNS",
+            data["dns"],
+            "剩余秒数",
+            max(0, int(data["expires"] - time.monotonic())),
+        )
+    print("LocalSend 手动启动", c["localsend_port"] if c["localsend"] else "未托管")
     print("管理入口和原 ADB 转发仍使用主机地址", c["ip"])
 
 
@@ -138,25 +180,38 @@ def change(c, cmd, op, args):
     if op == "test":
         need(active("rbox"), "请先启动 Android")
         network.identify(c)
-        check(c)
+        check(c, strict=True)
         print("本机检查通过，请在同一局域网设备确认发现和连接。")
         return
     need(active("rbox"), "请先启动 Android")
+    if cmd == "network" and op == "renew":
+        need(c["android_ip"] == "dhcp" and active("rbox-network"), "请先切换至 DHCP")
+        stamp = link_info().get("received", 0)
+        service("kill", "--kill-whom=main", "--signal=USR1", "rbox-network")
+        wait_for(
+            lambda: link_info().get("received", 0) > stamp,
+            "续租超时，请查看 rbox network status",
+            35,
+        )
+        return report(c)
     old = read()
     if cmd == "localsend" and op == "port":
         need(c["localsend"], "未托管 LocalSend")
         c["localsend_port"] = int(args[0] if args else ask("LocalSend 端口", c["localsend_port"]))
-    elif cmd == "network" and op in ("switch", "rollback"):
-        mode = (
-            "bridge"
-            if op == "rollback"
-            else (args[0] if args else ask("bridge 或 macvlan", "macvlan"))
-        )
-        need(mode in ("bridge", "macvlan"), "请选择 bridge 或 macvlan")
-        c["android_ip"] = (
-            "" if mode == "bridge" else (args[1] if len(args) > 1 else ask("已预留的独立 IPv4"))
-        )
-        need(mode == "bridge" or c["android_ip"], "请先在路由器预留独立地址")
+    elif cmd == "network" and op in ("switch", "rollback", "dhcp"):
+        mode = {"rollback": "bridge", "dhcp": "dhcp"}.get(op)
+        if mode is None:
+            mode = args[0] if args else ask("bridge / dhcp / macvlan", "dhcp")
+        need(mode in ("bridge", "dhcp", "macvlan", "static"), "请选择 bridge、dhcp 或 macvlan")
+        if mode in ("static", "macvlan"):
+            c["android_ip"] = args[1] if len(args) > 1 else ask("已预留的独立 IPv4")
+            need(c["android_ip"] and c["android_ip"] != "dhcp", "请指定静态地址")
+        else:
+            c["android_ip"] = "dhcp" if mode == "dhcp" else ""
+    elif cmd == "network" and op in ("mac", "hostname"):
+        key = "android_" + op
+        value = args[0] if args else ask("固定 MAC" if op == "mac" else "DHCP 主机名", c[key])
+        c[key] = value.lower() if op == "mac" else value
     else:
         raise ValueError("未知网络命令")
     validate(c)

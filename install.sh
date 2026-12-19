@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-version=v1.1.0
+version=v1.2.0
 [[ $EUID == 0 ]] || { echo '请在 Debian 13 上以 root 运行'; exit 1; }
 . /etc/os-release
 [[ $ID == debian && $VERSION_ID == 13 && $(uname -m) == x86_64 && -d /run/systemd/system ]] || { echo '需要 Debian 13 amd64 和 systemd'; exit 1; }
@@ -11,7 +11,7 @@ if [[ ! -f "$src/lib/main.py" || ! -f "$src/VERSION" || ! -f "${BASH_SOURCE[0]}"
     tmp=$(mktemp -d)
     trap 'rm -r -- "$tmp"' EXIT
     repo=Jk-z-Box/ReDroidBox
-    expected=8b0ad1d2bfc2c4aea49be32e9c254eb667bd80f47f1065583eb6c73f65c51e64
+    expected=f40c56b5940c7bf5de2e327ed5acbf8ac7829fe14e30b0e60e81dabf0c64f88f
     fetch() {
         curl -fLsS --retry 2 --retry-all-errors --connect-timeout 15 --max-time 120 --proto '=https' --proto-redir '=https' "$1" -o "$tmp/release.tgz"
     }

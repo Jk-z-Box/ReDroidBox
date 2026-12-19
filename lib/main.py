@@ -8,7 +8,7 @@ import manage_lan as lan
 from build import build_android, download
 import argparse, copy, tarfile, base64, fcntl
 
-PACKAGES = "acl adb ca-certificates nftables iputils-arping iproute2 iptables kmod openssl curl python3-bcrypt aapt apksigner zipalign default-jre-headless".split()
+PACKAGES = "acl adb ca-certificates nftables busybox iputils-arping iproute2 iptables kmod openssl curl python3-bcrypt aapt apksigner zipalign default-jre-headless".split()
 
 
 def deploy(src):
@@ -143,8 +143,18 @@ def install(args):
                 loc = ask("本地 APK 目录，回车跳过")
                 if loc:
                     a.apk_dir = Path(loc)
-        if confirm("为 Android 增加独立局域网地址？默认 Bridge"):
+        print("独立网卡允许同网段设备访问 Android 的监听端口，请仅在可信网络启用。")
+        mode = ask("1 Bridge   2 Macvlan DHCP   3 Macvlan 静态地址", "2")
+        need(mode in ("1", "2", "3"), "网络模式无效")
+        if mode == "2":
+            c["android_ip"] = "dhcp"
+        if mode == "3":
             c["android_ip"] = ask("路由器已预留的 IPv4")
+            need(c["android_ip"] and c["android_ip"] != "dhcp", "请填写静态地址")
+        if mode != "1":
+            c["android_mac"] = ask("固定 MAC，回车保留自动生成值", c["android_mac"]).lower()
+            if mode == "2":
+                c["android_hostname"] = ask("DHCP 主机名", c["android_hostname"])
         c["web_user"] = ask("Web 用户名", "admin")
         pw = passinput("Web 密码")
         sp = None
@@ -281,13 +291,7 @@ def provision(c, sp=None):
     elif c["android_ip"]:
         wait_for(lambda: lan.network.STATE.exists(), "独立网络未就绪", 40)
     if c["android_ip"] and lan.state() == "bridge fallback":
-        print("独立地址失败，已回退 Bridge。请检查路由和地址预留。")
-        c["android_ip"] = ""
-        save(c)
-        if c["localsend"]:
-            lan.ready(c)
-        else:
-            service("disable", "--now", "rbox-network")
+        print("独立地址暂不可用，已回退 Bridge，保留配置并自动重试。")
     issues = doctor(c)
     need(not issues, "存在未通过的检查：" + ", ".join(issues) + "。请运行 rbox doctor 和 rbox logs")
 
@@ -295,7 +299,7 @@ def provision(c, sp=None):
 def repair(c):
     missing = [
         pkg
-        for pkg in ("iputils-arping", "nftables")
+        for pkg in ("iputils-arping", "nftables", "busybox")
         if out("dpkg-query", "-W", "-f=${Status}", pkg, check=False) != "install ok installed"
     ]
     if missing:
@@ -730,12 +734,13 @@ def sync(c, op):
 
 
 def direct_adb(c, who=None):
-    if c["android_ip"] and lan.state().startswith("macvlan "):
+    address = lan.current_ip()
+    if c["android_ip"] and address:
         pid, _ = lan.network.identify(c)
         args = ["ss", "-Htn"]
         if who:
             args.append("-K")
-        args += ["state", "established", "src", c["android_ip"], "sport", "=", ":5555"]
+        args += ["state", "established", "src", address, "sport", "=", ":5555"]
         if who and who != "all":
             args += ["dst", str(ipaddress.IPv4Address(who))]
         print(lan.network.ns(pid, *args))
@@ -994,6 +999,7 @@ def restore(c, name):
                 moved.append((d, old))
                 shutil.move(source, d)
             init_storage(newer)
+            save(newer)
             if newer["sync"]:
                 vs_set(newer, None)
             render(newer)
@@ -1209,6 +1215,10 @@ MENU = {
         ("网络状态", "status"),
         ("检测网络", "test"),
         ("切换网络", "switch"),
+        ("切换为 DHCP", "dhcp"),
+        ("重新申请或续租 DHCP", "renew"),
+        ("设置固定 MAC", "mac"),
+        ("设置 DHCP 主机名", "hostname"),
         ("回退 Bridge", "rollback"),
         ("托管 LocalSend", "enable"),
         ("LocalSend 端口", "port"),
@@ -1333,7 +1343,7 @@ def dispatch(args):
             "rbox [status|info|start|stop|restart|config|doctor|logs|backup|restore|autostart|update|repair|uninstall]"
         )
         print(
-            "rbox localsend port [端口] | rbox cert renew | rbox network switch macvlan <预留IPv4>"
+            "rbox localsend port [端口] | rbox cert renew | rbox network switch dhcp | rbox network switch macvlan <预留IPv4>"
         )
         for k in ("android", "web", "adb", "sync", "storage", "media", "network"):
             print("rbox", k, " | ".join(x[1] for x in MENU[k]))

@@ -47,11 +47,19 @@ bash install.sh --localsend --nexus /root/import/nexus.xml --apk-dir /root/impor
 
 ### 局域网与远程管理
 
-新安装默认开启 LocalSend 1.19.0，使用 TCP 和 UDP 6680。自定义安装时可跳过，或设置 JSON 字段 `localsend`、`localsend_port`、`android_ip`。独立地址留空时使用 Bridge。升级旧版会保留原来的应用和设置，需运行 `rbox localsend enable 6680` 开启托管。管理服务会在 Android 启动后拉起应用，允许通知和后台待机。修改端口前请结束传输。
+新安装默认安装 LocalSend 1.19.0，使用 TCP 和 UDP 6680。需要接收文件时请手动打开。托管会禁用该版本的开机接收器，网络服务不再拉起应用。进程关闭时，健康检查跳过端口检测。修改端口前结束传输，改完后手动重新打开。升级时保留已安装的应用，未托管的安装可用 `rbox localsend enable 6680` 开启管理。
+
+交互安装预选 Macvlan DHCP。无人值守安装通过 `android_ip` 选择模式，留空表示 Bridge，设为 `"dhcp"` 表示自动获取，填写 IPv4 表示静态配置。可选字段包括 `android_mac`、`android_hostname`、`localsend`、`localsend_port`。独立网卡的 MAC 自动生成一次，保存在 `/etc/redroidbox/settings.json`，也可以指定唯一的单播 MAC。修改 MAC 后记得更新 DHCP 服务器的预留条目。
+
+使用 BusyBox udhcpc 在 Android 的网络命名空间内申请和续租 IPv4。只更新独立接口及其专用路由表，要求分配的子网与配置的 LAN 一致。租约中的 DNS 可在状态中查看，Android 默认上网和解析继续使用原 Bridge 与 Android DNS 设置。Debian 的地址、默认路由和 DNS 不会被 DHCP 钩子改动。固定 MAC 无法保证 IP 不变，固定租约需到实际 DHCP 服务器上配置。
 
 | 命令 | 操作 |
 |---|---|
 | `rbox network status` | 查看配置、当前模式和端口 |
+| `rbox network switch dhcp` | 申请独立 IPv4，也可用 `rbox network dhcp` |
+| `rbox network renew` | 立即续租，回退状态下立即重试 |
+| `rbox network mac` | 修改固定 MAC，虚拟机克隆后应避免重复 |
+| `rbox network hostname ReDroidBox` | 修改 DHCP 主机名 |
 | `rbox network test` | 核对本机网络与托管应用。另用真实客户端查找设备 |
 | `rbox network switch macvlan 192.0.2.17` | 将示例地址替换为已预留的同网段 IPv4 |
 | `rbox network rollback` | 移除独立网卡，恢复 Bridge |
@@ -61,7 +69,7 @@ bash install.sh --localsend --nexus /root/import/nexus.xml --apk-dir /root/impor
 
 Bridge 模式仅为托管的 LocalSend 转发同网段发现报文和文件传输，依赖 Docker 的 iptables 和 DOCKER-USER 链。Macvlan 模式在 Android 网络命名空间内另建 rdlan。Farm、宿主访问和外网默认路由继续走网桥。局域网和组播使用独立地址，微力同步继续运行在 Debian 上。独立网卡的 IPv6 入站和非局域网入站被阻止。独立地址上的 ADB 仅在主机 ADB 端口为 5555 且允许局域网访问时可用，白名单仍生效。改用其他端口时请连接主机地址。
 
-路由器应将独立地址排除在动态地址池之外。切换前探测地址冲突并检查网关，切换失败会恢复原配置。启动时无法创建独立网卡则回退 Bridge。运行时连续三次网关检查失败会重启网络服务。检查 `journalctl -u rbox-network`，排除地址冲突、多 MAC 限制、无线客户端隔离或组播过滤后重新切换。切换暂时中断独立地址的连接。
+仅静态模式需要将地址排除在动态地址池之外。切换前探测地址冲突并检查网关，切换失败会恢复原配置。启动时无法创建独立网卡则回退 Bridge。DHCP 客户端退出、租约失效或连续三次网关检查失败时，回退 Bridge 并每约两分钟重试。网络模式变化后，运行中的 LocalSend 如未加入新网卡组播，请手动重新打开。检查 `journalctl -u rbox-network`，排除地址冲突、多 MAC 限制、无线客户端隔离或组播过滤后重新切换。切换暂时中断独立地址的连接。
 
 网页控制在同一端口发布 TCP 和 UDP，支持 HTTP/3。微力同步 LAN 入口仅接受配置网段的 HTTPS 访问，独立代理转发到本机回环 HTTP。每天检查证书，剩余不足 30 天自动续签。远程管理需要完成配对并授予权限。
 

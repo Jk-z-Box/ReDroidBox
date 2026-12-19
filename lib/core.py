@@ -2,6 +2,7 @@
 
 import getpass, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 from pathlib import Path
+import lease
 
 ROOT = Path(__file__).resolve().parents[1]
 CODE = Path("/usr/local/lib/redroidbox")
@@ -65,6 +66,9 @@ def read(cpath=CONF):
     c.setdefault("localsend", False)
     c.setdefault("localsend_port", 6680)
     c.setdefault("android_ip", "")
+    if "android_mac" not in c:
+        c["android_mac"] = lease.generated_mac()
+    c.setdefault("android_hostname", "ReDroidBox")
     validate(c)
     return c
 
@@ -142,6 +146,8 @@ def defaults(ip, lan):
         localsend=True,
         localsend_port=6680,
         android_ip="",
+        android_mac=lease.generated_mac(),
+        android_hostname="ReDroidBox",
         nexus=True,
         gapps=True,
         root=True,
@@ -191,7 +197,8 @@ def validate(c):
     need(c["width"] % 2 == 0 and c["height"] % 2 == 0, "分辨率须为偶数")
     need(len({c[s + "_port"] for s in ("web", "sync", "adb")}) == 3, "端口不能重复")
     need(isinstance(c["android_ip"], str), "独立地址应为 IPv4 或空字符串")
-    if c["android_ip"]:
+    lease.validate(c["android_mac"], c["android_hostname"])
+    if c["android_ip"] and c["android_ip"] != "dhcp":
         addr = ipaddress.IPv4Address(c["android_ip"])
         need(
             addr in net

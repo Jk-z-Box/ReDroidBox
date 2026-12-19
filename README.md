@@ -13,7 +13,7 @@
 使用 root 在交互式 Bash 终端执行。精简系统缺少 curl 时，先运行 `apt-get update && apt-get install -y curl ca-certificates`。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.1.0/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.2.0/install.sh)
 ```
 
 1. 选择 **1 完整安装** 或 **2 自定义安装**。核对识别出的主机 IP 和网段。
@@ -21,7 +21,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Jk-z-Box/ReDroidBox/v1.1.0/i
 3. 确认安装。脚本按需安装依赖，下载并校验第三方组件，构建本地镜像，配置系统服务并执行健康检查。
 4. 运行 `rbox info` 查看本机地址。首次使用浏览器时先核对证书。打开微力同步后，自行添加同步任务并指定本机目录。
 
-重复运行安装命令会识别已有 ReDroidBox。程序不会自动接管旧部署或迁移个人文件。需要先审查源码时可从 [v1.1.0](https://github.com/Jk-z-Box/ReDroidBox/releases/tag/v1.1.0) 下载源码包，在解压目录下执行 `sha256sum -c SHA256SUMS` 和 `bash install.sh`。
+重复运行安装命令会识别已有 ReDroidBox。程序不会自动接管旧部署或迁移个人文件。需要先审查源码时可从 [v1.2.0](https://github.com/Jk-z-Box/ReDroidBox/releases/tag/v1.2.0) 下载源码包，在解压目录下执行 `sha256sum -c SHA256SUMS` 和 `bash install.sh`。
 
 ## 连接方式
 
@@ -50,11 +50,17 @@ rbox help                   # 快捷指令列表
 
 ## 局域网与远程管理
 
-新安装默认 Bridge。需要让 Android 直接参与局域网发现时，可在安装时填写路由器已预留的独立 IPv4，或用 `rbox network switch macvlan <预留IPv4>`。保留内部网桥和宿主地址，网页、微力同步及原有 ADB 命令不变。独立地址仅限可信局域网。虚拟交换机需允许同一端口使用多个 MAC 地址。详见[网络操作和故障回退](docs/guide.md#局域网与远程管理)。
+交互安装提供 Bridge、Macvlan DHCP 和 Macvlan 静态地址三种模式，预选 DHCP。无人值守安装未指定地址时保留 Bridge。独立网卡仅用于可信局域网，虚拟交换机需允许多个 MAC 地址。主机上的网页、微力同步和 ADB 入口继续可用。
+
+DHCP 模式首次生成并保存固定 MAC，地址由 DHCP 服务器决定。需要长期固定 IP 时，请把 `rbox network status` 显示的 MAC 和所需地址绑定在实际 DHCP 服务器上。旧版升级保留原网络模式。LocalSend 默认安装，**需要手动打开**，关闭时不要求端口在线。详见[网络操作和故障回退](docs/guide.md#局域网与远程管理)。
 
 ```bash
 rbox network status         # 配置和实际模式
-rbox network test           # 本机接口、规则和 LocalSend 监听状态
+rbox network switch dhcp    # 启用 DHCP 独立地址
+rbox network renew          # 立即请求续租
+rbox network mac            # 设置固定 MAC
+rbox network hostname       # 设置 DHCP 主机名
+rbox network test           # 检查网卡、租约和正在运行的 LocalSend
 rbox network rollback       # 回到 Bridge
 rbox localsend enable 6680  # 旧版升级后启用 LocalSend 管理
 rbox localsend port 6680    # 修改端口

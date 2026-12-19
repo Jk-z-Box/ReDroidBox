@@ -3,7 +3,9 @@
 import ipaddress as ip, json, os, re, shutil, signal, subprocess as sp, sys, time
 from pathlib import Path
 
-APP = "org.localsend.localsend_app"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lease
+
 OWNER = "rbox-managed-v1"
 STATE = Path("/run/rbox-network/state")
 
@@ -28,18 +30,14 @@ def identify(c):
         "{{.State.Pid}} {{json .NetworkSettings.Networks}}",
         name,
     ).split(" ", 1)
-    if int(pid) < 2 or os.path.samefile(
-        "/proc/" + pid + "/ns/net", "/proc/self/ns/net"
-    ):
+    if int(pid) < 2 or os.path.samefile("/proc/" + pid + "/ns/net", "/proc/self/ns/net"):
         raise ValueError("Android private namespace required")
     (bridge,) = json.loads(net).values()
     return pid, str(ip.IPv4Address(bridge["IPAddress"]))
 
 
 def host(c):
-    route = json.loads(
-        run("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", c["ip"])
-    )[0]
+    route = json.loads(run("ip", "-j", "-4", "route", "get", "1.1.1.1", "from", c["ip"]))[0]
     dev = route["dev"]
     group = ip.IPv4Network(c["lan"])
     addr = json.loads(run("ip", "-j", "-4", "addr", "show", "dev", dev))[0]["addr_info"]
@@ -60,9 +58,7 @@ def firewall(c):
         rules.append('iifname "rdlan" tcp dport 5555 drop')
     elif mode == "allow":
         allow = ", ".join(str(ip.IPv4Network(n)) for n in c["allow"])
-        rules.append(
-            'iifname "rdlan" tcp dport 5555 ip saddr != { ' + allow + " } drop"
-        )
+        rules.append('iifname "rdlan" tcp dport 5555 ip saddr != { ' + allow + " } drop")
     return (
         "table inet rbox_lan {\n chain input {\n type filter hook input priority -30; policy accept;\n"
         + "\n".join(rules)
@@ -71,9 +67,7 @@ def firewall(c):
 
 
 def ns(pid, *args, **kw):
-    if int(pid) < 2 or os.path.samefile(
-        "/proc/" + pid + "/ns/net", "/proc/self/ns/net"
-    ):
+    if int(pid) < 2 or os.path.samefile("/proc/" + pid + "/ns/net", "/proc/self/ns/net"):
         raise ValueError("Invalid namespace")
     return run("nsenter", "-t", pid, "-n", "--", *args, **kw)
 
@@ -98,15 +92,22 @@ def down(pid, partial=False):
 
 def up(c, pid, bridge):
     dev, gw, net = host(c)
-    a = str(ip.IPv4Address(c["android_ip"]))
-    gw = str(ip.IPv4Address(gw))
-    if (
-        ip.ip_address(a) not in net
-        or a in (str(net.network_address), str(net.broadcast_address), gw, c["ip"])
-        or ip.ip_address(gw) not in net
-        or ip.ip_address(bridge) in net
-    ):
-        raise ValueError("Invalid or overlapping LAN")
+    mac = c["android_mac"].lower()
+    lease.validate(mac, c["android_hostname"])
+    local = {
+        item.get("address", "").lower() for item in json.loads(run("ip", "-j", "link", "show"))
+    }
+    if mac in local or ip.ip_address(bridge) in net:
+        raise ValueError("MAC or LAN overlaps host")
+    if c["android_ip"] != "dhcp":
+        a = str(ip.IPv4Address(c["android_ip"]))
+        gw = str(ip.IPv4Address(gw))
+        if (
+            ip.ip_address(a) not in net
+            or a in (str(net.network_address), str(net.broadcast_address), gw, c["ip"])
+            or ip.ip_address(gw) not in net
+        ):
+            raise ValueError("Invalid LAN")
 
     def n(*args, **kw):
         return ns(pid, *args, **kw)
@@ -121,7 +122,8 @@ def up(c, pid, bridge):
     ):
         raise ValueError("Existing LAN interface/rules")
     arp = shutil.which("arping") or str(Path(__file__).with_name("arping"))
-    run(arp, "-D", "-I", dev, "-c", "3", "-w", "4", a)
+    if c["android_ip"] != "dhcp":
+        run(arp, "-D", "-I", dev, "-c", "3", "-w", "4", a)
     if identify(c) != (pid, bridge):
         raise ValueError("Container changed")
     run(
@@ -130,6 +132,8 @@ def up(c, pid, bridge):
         "add",
         "link",
         dev,
+        "address",
+        mac,
         "name",
         "rdlan",
         "netns",
@@ -143,83 +147,57 @@ def up(c, pid, bridge):
         n("ip", "link", "set", "rdlan", "alias", OWNER)
         n("nft", "-f", "-", data=firewall(c))
         n("ip", "link", "set", "rdlan", "up")
-        n(arp, "-D", "-I", "rdlan", "-c", "3", "-w", "4", a)
-        n(
-            "ip",
-            "-4",
-            "addr",
-            "add",
-            a + "/" + str(net.prefixlen),
-            "dev",
-            "rdlan",
-            "noprefixroute",
-        )
-
-        def route(*args):
-            n("ip", "-4", "route", "add", "table", "8959", *args)
-
-        route(net, "dev", "rdlan", "src", a)
-        route("throw", c["ip"] + "/32")
-        route("224.0.0.0/4", "dev", "rdlan", "src", a)
-        route("default", "via", gw, "dev", "rdlan", "src", a)
-        n("ip", "-4", "rule", "add", "pref", "9591", "from", a, "table", "8959")
-        n(
-            "ip",
-            "-4",
-            "rule",
-            "add",
-            "pref",
-            "9592",
-            "not",
-            "from",
-            bridge + "/32",
-            "table",
-            "8959",
-            "suppress_prefixlength",
-            "0",
-        )
-        n(arp, "-I", "rdlan", "-s", a, "-c", "2", "-w", "3", gw)
+        if c["android_ip"] != "dhcp":
+            n(arp, "-D", "-I", "rdlan", "-c", "3", "-w", "4", a)
         return arp, gw
     except BaseException:
         down(pid, True)
         raise
 
 
-def launch(c, pid, rejoin):
-    name = c.get("container", "rbox-android")
-    if not c["localsend"]:
-        return True
+def configure(c, pid, bridge, arp, a, gw):
+    net = ip.IPv4Network(c["lan"])
 
-    def app(*args, **kw):
-        return run("docker", "exec", name, *args, **kw)
+    def n(*args, **kw):
+        return ns(pid, *args, **kw)
 
-    if app("getprop", "sys.boot_completed") != "1" or not app(
-        "pm", "path", APP, check=False
-    ):
-        return False
-    if app("pidof", APP, check=False):
-        if not rejoin or re.search(
-            r"rdlan\s+:[^\n]*(?:\n\s+[0-9A-F]{8}[^\n]*)*?\n\s+A70000E0",
-            Path("/proc/" + pid + "/net/igmp").read_text(),
-            re.S,
-        ):
-            return True
-        if ns(
-            pid,
-            "ss",
-            "-Hnt",
-            "state",
-            "established",
-            "sport",
-            "=",
-            ":" + str(c["localsend_port"]),
-        ):
-            return False
-        app("am", "force-stop", APP)
-    app("cmd", "deviceidle", "whitelist", "+" + APP, check=False)
-    app("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS", check=False)
-    app("am", "start", "-W", "-n", APP + "/.MainActivity", timeout=30)
-    return True
+    n(
+        "ip",
+        "-4",
+        "addr",
+        "add",
+        a + "/" + str(net.prefixlen),
+        "dev",
+        "rdlan",
+        "noprefixroute",
+    )
+
+    def route(*args):
+        n("ip", "-4", "route", "add", "table", "8959", *args)
+
+    route(net, "dev", "rdlan", "src", a)
+    route("throw", c["ip"] + "/32")
+    route("224.0.0.0/4", "dev", "rdlan", "src", a)
+    route("default", "via", gw, "dev", "rdlan", "src", a)
+    n("ip", "-4", "rule", "add", "pref", "9591", "from", a, "table", "8959")
+    n(
+        "ip",
+        "-4",
+        "rule",
+        "add",
+        "pref",
+        "9592",
+        "not",
+        "from",
+        bridge + "/32",
+        "table",
+        "8959",
+        "suppress_prefixlength",
+        "0",
+    )
+    n(arp, "-I", "rdlan", "-s", a, "-c", "2", "-w", "3", gw)
+
+    n(arp, "-U", "-I", "rdlan", "-c", "1", "-w", "1", a, check=False)
 
 
 def status(s):
@@ -229,82 +207,191 @@ def status(s):
     tmp.replace(STATE)
 
 
+def terminate(proc):
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=12)
+        except sp.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def acquire(c, bridge, client, limit=20):
+    deadline = time.monotonic() + limit
+    while True:
+        if client.poll() is not None:
+            raise RuntimeError("DHCP client exited")
+        if lease.EVENT.exists():
+            data = json.loads(lease.EVENT.read_text())
+            if data["action"] in ("bound", "renew"):
+                return lease.parse(data, c["ip"], bridge, c["lan"])
+        if time.monotonic() >= deadline:
+            raise RuntimeError("No DHCP lease")
+        time.sleep(0.25)
+
+
 def monitor(c, path):
+    renew = False
+
     def stop(*_):
         raise SystemExit()
 
+    def refresh(*_):
+        nonlocal renew
+        renew = True
+
     signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGUSR1, refresh)
     pid, bridge = identify(c)
-    proc = None
     relay = [sys.executable, "-I", str(Path(__file__).with_name("localsend.py")), path]
+    dhcp = c["android_ip"] == "dhcp"
+    proc = client = None
     dual = False
+
+    def drop():
+        nonlocal dual, client
+        terminate(client)
+        client = None
+        if dual and Path("/proc/" + pid + "/ns/net").exists():
+            down(pid)
+        dual = False
+        lease.INFO.unlink(missing_ok=True)
+        lease.EVENT.unlink(missing_ok=True)
+
     try:
-        if c["android_ip"]:
+        if not c["android_ip"]:
+            if owned(pid):
+                down(pid)
+            status("bridge")
+            if c["localsend"]:
+                proc = sp.Popen(relay)
+            while identify(c) == (pid, bridge):
+                if proc and proc.poll() is not None:
+                    raise RuntimeError("Relay exited")
+                time.sleep(5)
+            return
+        while identify(c) == (pid, bridge):
             try:
                 arp, gw = up(c, pid, bridge)
                 dual = True
-            except (ValueError, OSError, sp.SubprocessError) as e:
-                print("Macvlan unavailable:", str(e)[:220], flush=True)
-        elif owned(pid):
-            down(pid)
-        if not dual and c["localsend"]:
-            proc = sp.Popen(relay)
-        status(
-            "macvlan " + c["android_ip"]
-            if dual
-            else ("bridge fallback" if c["android_ip"] else "bridge")
-        )
-        launched = False
-        failures = 0
-        i = 0
-        while identify(c) == (pid, bridge):
-            if proc and proc.poll() is not None:
-                raise RuntimeError("Relay exited")
-            if not launched:
-                try:
-                    launched = launch(c, pid, dual)
-                except sp.SubprocessError as e:
-                    print("LocalSend not ready:", type(e).__name__, flush=True)
-            if dual and i % 6 == 0:
-                if not owned(pid):
-                    raise RuntimeError("Missing LAN interface")
-                try:
-                    ns(
-                        pid,
-                        arp,
-                        "-I",
-                        "rdlan",
-                        "-s",
-                        c["android_ip"],
-                        "-c",
-                        "1",
-                        "-w",
-                        "2",
-                        gw,
+                if dhcp:
+                    lease.EVENT.unlink(missing_ok=True)
+                    client = sp.Popen(
+                        ["nsenter", "--no-fork", "-t", pid, "-n", "--", *lease.command(c)],
+                        env=dict(
+                            os.environ, RBOX_DHCP_NS=str(os.stat(f"/proc/{pid}/ns/net").st_ino)
+                        ),
                     )
-                    failures = 0
-                except sp.CalledProcessError:
-                    failures += 1
-                    if failures >= 3:
-                        raise RuntimeError("Gateway unavailable")
-            i += 1
-            time.sleep(5)
+                    cur = acquire(c, bridge, client)
+                else:
+                    cur = dict(ip=c["android_ip"], gateway=gw)
+                configure(c, pid, bridge, arp, cur["ip"], cur["gateway"])
+                terminate(proc)
+                proc = None
+                lease.write(lease.INFO, cur)
+                status("macvlan " + cur["ip"])
+                failures = 0
+                nextcheck = nextpid = 0
+                while True:
+                    now = time.monotonic()
+                    if now >= nextpid:
+                        if identify(c) != (pid, bridge):
+                            return
+                        nextpid = now + 5
+                    if dhcp:
+                        if renew:
+                            renew = False
+                            client.send_signal(signal.SIGUSR1)
+                        if client.poll() is not None:
+                            raise RuntimeError("DHCP client stopped")
+                        data = json.loads(lease.EVENT.read_text())
+                        if data["action"] not in ("bound", "renew"):
+                            raise RuntimeError("Lease lost")
+                        if data["received"] != cur["received"]:
+                            new = lease.parse(data, c["ip"], bridge, c["lan"])
+                            if (new["ip"], new["gateway"]) != (cur["ip"], cur["gateway"]):
+                                # Rebuild only routing state owned by the rdlan interface.
+                                for priority in ("9591", "9592"):
+                                    ns(
+                                        pid,
+                                        "ip",
+                                        "-4",
+                                        "rule",
+                                        "del",
+                                        "pref",
+                                        priority,
+                                        "table",
+                                        "8959",
+                                    )
+                                ns(pid, "ip", "-4", "route", "flush", "table", "8959")
+                                bits = ip.IPv4Network(c["lan"]).prefixlen
+                                ns(
+                                    pid,
+                                    "ip",
+                                    "-4",
+                                    "addr",
+                                    "del",
+                                    cur["ip"] + "/" + str(bits),
+                                    "dev",
+                                    "rdlan",
+                                )
+                                configure(c, pid, bridge, arp, new["ip"], new["gateway"])
+                                status("macvlan " + new["ip"])
+                            cur = new
+                            lease.write(lease.INFO, cur)
+                            print("Lease renewed", cur["ip"], flush=True)
+                        if now >= cur["expires"]:
+                            raise RuntimeError("Lease expired")
+                    if now >= nextcheck:
+                        if not owned(pid):
+                            raise RuntimeError("LAN missing")
+                        try:
+                            ns(
+                                pid,
+                                arp,
+                                "-I",
+                                "rdlan",
+                                "-s",
+                                cur["ip"],
+                                "-c",
+                                "1",
+                                "-w",
+                                "2",
+                                cur["gateway"],
+                            )
+                            failures = 0
+                        except sp.CalledProcessError:
+                            failures += 1
+                            if failures >= 3:
+                                raise RuntimeError("Gateway unavailable")
+                        nextcheck = now + 30
+                    time.sleep(1)
+            except (OSError, sp.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
+                print("LAN fallback:", str(exc)[:200], flush=True)
+                drop()
+                if identify(c) != (pid, bridge):
+                    return
+                status("bridge fallback")
+                if c["localsend"] and (not proc or proc.poll() is not None):
+                    proc = sp.Popen(relay)
+                for _ in range(24):
+                    if renew:
+                        renew = False
+                        break
+                    if identify(c) != (pid, bridge):
+                        return
+                    if proc and proc.poll() is not None:
+                        raise RuntimeError("Relay exited")
+                    time.sleep(5)
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        drop()
+        terminate(proc)
         if proc:
-            if proc.poll() is None:
-                proc.terminate()
-            try:
-                proc.wait(timeout=15)
-            except sp.TimeoutExpired:
-                proc.kill()
-                proc.wait()
             run(*relay, "--cleanup", check=False)
-        if dual and Path("/proc/" + pid + "/ns/net").exists():
-            down(pid)
         STATE.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    config = json.loads(Path(sys.argv[1]).read_text())
-    monitor(config, sys.argv[1])
+    monitor(json.loads(Path(sys.argv[1]).read_text()), sys.argv[1])
